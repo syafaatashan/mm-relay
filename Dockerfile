@@ -1,13 +1,12 @@
 FROM node:24-alpine
 WORKDIR /app
-RUN apk add --no-cache curl ca-certificates bash
+RUN apk add --no-cache curl ca-certificates bash git openssh-client
 COPY package.json ./
 COPY src ./src
 COPY scripts ./scripts
 COPY test ./test
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
-# cloudflared untuk tunnel domain stabil
 RUN curl -fsSL -o /usr/local/bin/cloudflared \
   https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
   && chmod +x /usr/local/bin/cloudflared
