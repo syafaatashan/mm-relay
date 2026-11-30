@@ -9,6 +9,10 @@
 import { readSse } from './cloud.mjs';
 import { detectCreditError } from './turn.mjs';
 
+// Host streaming resmi: agent.minimax.io membalas SSE sekaligus di akhir.
+const STREAM_HOST = 'https://agent-stream.minimax.io';
+const isStreamPath = (p, m) => (m === 'POST' && /\/session\/[^/]+\/message$/.test(p)) || /\/events$/.test(p);
+
 const PREFIX = '/minimax-cloud/api/v1';
 
 function agentIdFromPath(p) {
@@ -51,11 +55,18 @@ export async function handleNative({ req, res, path, query, bodyBuffer, pool, cl
   } else if (agentId) {
     const isCreate = /\/session$/.test(path) && method === 'POST';
     if (isCreate) {
+      // Kalau peta agent->akun sudah ada (durable), pakai akun itu supaya
+      // daftar agent dan create session konsisten.
+      const mappedId = vault.ownerOfAgent ? vault.ownerOfAgent(agentId) : null;
+      if (mappedId) {
+        const mapped = pool.byId(mappedId);
+        if (mapped && mapped.status !== 'dead') acc = mapped;
+      }
       // Create session: SELALU rotasi ke akun lain yang punya kredit, supaya
       // kredit harian tersebar di banyak akun. agentId milik akun lain
       // DITOLAK vendor (1406010061), jadi path di-rewrite ke agentId akun
       // yang dipilih.
-      acc = await pool.pickAccount({ requireCredit: true });
+      if (!acc) acc = await pool.pickAccount({ requireCredit: true });
       if (acc) {
         const own = await pool.agentIdFor(acc);
         if (own) agentId = own;
@@ -96,7 +107,7 @@ export async function handleNative({ req, res, path, query, bodyBuffer, pool, cl
   if (agentId && upPath.startsWith('/minimax-cloud/api/v1/agent/')) {
     upPath = '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + upPath.slice(('/minimax-cloud/api/v1/agent/' + encodeURIComponent(String(agentIdFromPath(path) || ''))).length);
   }
-  const url = new URL(cloud.base + upPath);
+  const url = new URL((isStreamPath(upPath, method) ? STREAM_HOST : cloud.base) + upPath);
   for (const [k, v] of Object.entries(query || {})) {
     if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
   }
@@ -136,6 +147,8 @@ export async function handleNative({ req, res, path, query, bodyBuffer, pool, cl
   const out = { ...upstream.headers };
   delete out['content-encoding'];
   delete out['content-length'];
+  // Cookie upstream (bm_sz) menimpa cookie visitor relay -> jangan diteruskan.
+  delete out['set-cookie'];
   res.writeHead(upstream.status, out);
   res.end(buf);
 }

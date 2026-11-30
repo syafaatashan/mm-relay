@@ -154,7 +154,9 @@ export class WebProxy {
     }
     const token = await this.pool.tokenFor(targetAcc);
     const agentId = await this.pool.agentIdFor(targetAcc);
-    const newSid = await this.cloud.createSession(agentId, 'mm-relay-web', token);
+    // Judul mengikuti pesan pengguna (seperti app asli), bukan nama tetap.
+    const title = String(userText || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'Percakapan baru';
+    const newSid = await this.cloud.createSession(agentId, title, token);
     const brief = this.buildBrief(history);
     const carry = brief ? brief + '\n\n# PESAN LANJUTAN\n' + userText : userText;
     return { poolSessionId: newSid, carry, owner: owner ? owner.id : null };
