@@ -200,6 +200,35 @@ akun utama (MM_MAIN_EMAIL, baris pertama file kredensial)
 | `agent-stream.minimax.io` | idem | 430 ms |
 
 Relay meneruskan SSE ke `agent-stream.minimax.io` (lihat `STREAM_BASE` di `src/cloud.mjs`).
+## Model final (terverifikasi 30-Nov-2026)
+
+```
+AKUN UTAMA (identitas + pemilik percakapan)
+  - login app, localStorage._token, ringkasan sidebar
+  - SEMUA sesi percakapan dibuat di sini -> terlihat penuh di agent.minimax.io
+  - kredit BEKU: 395,55 -> 395,55 (0,000 berubah), check-in 239 (bukan 240)
+
+239 AKUN POOL (payer)
+  - turn (inference) dieksekusi di sini -> kredit dibayar akun lain
+  - 0 sesi: sesi scratch DIHAPUS setelah turn, transkrip disimpan di vault relay
+```
+
+| Bukti audit (`scripts/audit_sessions.mjs`) | Nilai |
+|---|---|
+| Sesi di akun utama | **100** (semua bertitle) |
+| Sesi di akun pool | **0** |
+| Kredit akun utama | **395,55** (tidak berubah) |
+| Check-in harian | **239** akun (main dikecualikan) |
+| Paywall 'Fewer than 1,000 Credits' | hilang (kredit dibaca dari payer) |
+
+### Alur satu turn
+
+1. App POST /agent/{id}/session -> relay buat sesi di **akun utama**.
+2. App POST /session/{id}/message -> relay bikin sesi scratch di **akun pool**,
+   suntik konteks dari percakapan utama, stream jawabannya ke browser,
+   simpan transkrip ke vault (terenkripsi), beri judul sesi utama,
+   lalu **hapus sesi scratch** dari akun pool.
+3. App GET /session/{id}/message -> relay sajikan transkrip dari vault.
 ## Endpoint
 
 | Method | Path | Fungsi |
