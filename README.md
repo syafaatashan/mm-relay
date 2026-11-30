@@ -233,6 +233,20 @@ node scripts/main_sessions.mjs /data/vault.enc         # sesi vendor yang dibuat
 | Riwayat lengkap | respons sesi digabung dari semua akun yang dipakai identitas itu |
 | Judul sesi | judul mengikuti pesan pengguna; draft kosong dihapus (`scripts/clean_drafts.mjs`) |
 
+## Temuan dari uji menyeluruh (project game Ular Tangga)
+
+Uji: buat project -> agent bikin game ular tangga -> main -> reload. Empat bug ditemukan:
+
+| Gejala | Akar | Perbaikan |
+|---|---|---|
+| Tile file agent: "Failed to load" | Berkas milik akun POOL, app mengunduh dengan token akun utama (`drive node not found` 1406010111) | `webproxy.pipeDrive`: coba token payer sebagai cadangan |
+| Percakapan kosong setelah reload | Transkrip hilang: `state-sync.pull()` menimpa vault lokal dengan versi repo yang lebih lama | Pull tidak menimpa vault lokal yang lebih baru + push otomatis ke repo tiap vault berubah |
+| Metadata file/attachment hilang | Transkrip hanya menyimpan teks, field file dibuang | Simpan pesan LENGKAP dari sesi scratch sebelum dihapus |
+| Chrome: "Duplicate form field id" | Patcher memberi id sama untuk input dengan `data-testid` sama | Id unik per elemen |
+
+Bukti akhir: 27 pesan tersimpan lengkap, tile artefak termuat setelah reload, pool payer 0 sesi,
+kredit akun utama tetap 10.657,06 sepanjang dua长时间 agent run (komputasi dibayar pool).
+
 ## Host streaming MiniMax (penting)
 
 | Host | Endpoint SSE | Frame pertama |
