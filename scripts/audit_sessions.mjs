@@ -10,18 +10,25 @@ const cloud = new MiniMaxCloud({});
 
 // --- tentukan akun utama ---
 function findMainEmail() {
-  // 1) peta visitors di vault: kunci 'main:<email>'
-  for (const key of Object.keys(vault.data.visitors || {})) {
-    if (key.startsWith('main:')) return key.slice(5).toLowerCase();
-  }
-  // 2) file kredensial (kandidat lokasi)
+  // Sumber akun utama harus sama dengan relay: env > baris file kredensial.
+  const envEmail = String(process.env.MM_MAIN_EMAIL || '').trim().toLowerCase();
+  if (envEmail) return envEmail;
+  const lineNo = Number(process.env.MM_MAIN_CRED_LINE || 0);
   const cands = [process.env.MM_CRED_FILE, '/data/creds.txt', path.join(process.cwd(), 'data', 'creds.txt')].filter(Boolean);
   for (const c of cands) {
     try {
-      const first = fs.readFileSync(c, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'))[0] || '';
-      const email = (first.split('|')[0] || '').trim().toLowerCase();
-      if (email.includes('@')) return email;
+      const lines = fs.readFileSync(c, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+      const idx = lineNo > 0 ? lineNo - 1 : 0;
+      const l = lines[idx];
+      if (l) {
+        const i = l.indexOf('|');
+        if (i > 0) return l.slice(0, i).trim().toLowerCase();
+      }
     } catch { /* coba berikutnya */ }
+  }
+  // fallback: peta visitors di vault: kunci 'main:<email>'
+  for (const key of Object.keys(vault.data.visitors || {})) {
+    if (key.startsWith('main:')) return key.slice(5).toLowerCase();
   }
   return '';
 }
