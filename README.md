@@ -205,10 +205,20 @@ python scripts/nf_build_relay.py                       # deploy ulang (wajib)
 | Aturan | Implementasi |
 |---|---|
 | Akun utama tak jadi payer | `Pool.excluded` -> skip di `pickAccount`, `claimAll`, `refreshAll`, `primary`, `claimDaily` |
+| Akun lama tetap beku | `MM_EXCLUDE_EMAILS` -> akun lama dikeluarkan dari pool payer (tidak jadi payer, check-in, refresh) |
 | Turn API tak pakai akun utama | `turn.accountForSession` -> pin ke akun utama langsung diabaikan |
 | Operasi yang menjalankan model dialihkan ke payer | `webproxy` -> POST `/cron`, `…/message` |
 | Tulisan pakai akun utama dicatat | `webproxy` -> log `PERHATIAN: operasi tulis memakai akun utama` |
+| Ganti akun utama otomatis di browser | `inject.js` -> validasi token tiap muat halaman; token relay = acuan |
 | Pantau kredit akun utama | `GET /health` -> `main.credit` (segera disegarkan) |
+
+### Konfigurasi aktif (cloud)
+
+| Env | Nilai | Arti |
+|---|---|---|
+| `MM_MAIN_CRED_LINE` | `241` | akun utama = baris 241 file kredensial (di luar 240 pool payer) |
+| `MM_EXCLUDE_EMAILS` | email akun utama lama | akun lama beku: 100 percakapan lama utuh, tak pernah jadi payer |
+| `MM_CRED_FILE` | `/data/creds.txt` | 1901 akun tersedia; 240 pertama = pool payer |
 
 ```bash
 node scripts/credit_report.mjs /data/vault.enc main   # rincian kuota akun utama
