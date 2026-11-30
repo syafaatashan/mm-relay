@@ -269,8 +269,9 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
         const id = 'chatcmpl-' + crypto.randomUUID();
         const created = Math.floor(Date.now() / 1000);
-        const chunk = (delta, finish) => {
+        const chunk = (delta, finish, extra) => {
           const payload = { id, object: 'chat.completion.chunk', created, model: body.model || MODELS[0], choices: [{ index: 0, delta: delta, finish_reason: finish || null }] };
+          if (extra) Object.assign(payload, extra);
           res.write('data: ' + JSON.stringify(payload) + '\n\n');
         };
         let opened = false;
@@ -286,10 +287,9 @@ const server = http.createServer(async (req, res) => {
               else chunk({ content: piece });
             },
           });
-          res.setHeader('x-mm-session-id', out.sessionId);
-          res.setHeader('x-mm-account', out.accountId);
+          // Header tidak bisa diset lagi setelah writeHead -> kirim lewat payload.
           if (!opened) chunk({ role: 'assistant', content: out.text });
-          chunk({}, 'stop');
+          chunk({}, 'stop', { session_id: out.sessionId, account_id: out.accountId });
           res.write('data: [DONE]\n\n');
         } catch (e) {
           chunk({ content: '\n\n[relay] ' + String((e && e.message) || e).slice(0, 200) }, 'stop');
