@@ -105,12 +105,15 @@
   try {
     const marker = String(window.__MM_IDENTITY || '');
     const stored = String(localStorage.getItem('mm_relay_identity') || '');
-    if (marker && stored && marker !== stored) {
-      localStorage.removeItem(K.token);
-      localStorage.removeItem(K.detail);
-      localStorage.removeItem('mm_relay_session_at');
+    if (marker) {
+      if (stored && stored !== marker && localStorage.getItem(K.token)) {
+        // Identitas berubah -> buang sesi lama, ambil sesi akun utama baru.
+        localStorage.removeItem(K.token);
+        localStorage.removeItem(K.detail);
+        localStorage.removeItem('mm_relay_session_at');
+      }
+      localStorage.setItem('mm_relay_identity', marker);
     }
-    if (marker) localStorage.setItem('mm_relay_identity', marker);
   } catch { /* abaikan */ }
 
   function readJson(key, fallback) {
@@ -121,6 +124,7 @@
   function applySession(s) {
     if (!s || !s.token) return false;
     localStorage.setItem(K.token, s.token);
+    try { if (window.__MM_IDENTITY) localStorage.setItem('mm_relay_identity', String(window.__MM_IDENTITY)); } catch { /* abaikan */ }
     localStorage.setItem(K.uuid, s.uuid || ('relay' + Date.now()));
     const detail = Object.assign({}, readJson(K.detail, {}), s.userDetail || {});
     if (!detail.token) detail.token = s.token;
