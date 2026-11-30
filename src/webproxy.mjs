@@ -228,8 +228,11 @@ export class WebProxy {
     const clean = stripIdentity(params);
     if (!clean.get('client')) clean.set('client', 'desktop');
     const query = clean.toString();
-    // SSE harus lewat host streaming resmi, kalau tidak vendor buffered sampai habis.
-    const isStream = req.method === 'POST' && /\/session\/[^/]+\/message$/.test(upstreamPath);
+    // SSE harus lewat host streaming resmi:
+    //  - agent.minimax.io membalas SSE sekaligus di akhir (frame pertama ~16 dtk)
+    //  - /events di host itu 甚至 tidak merespons sama sekali (Cloudflare 524)
+    const isStream = (req.method === 'POST' && /\/session\/[^/]+\/message$/.test(upstreamPath))
+      || /\/events$/.test(upstreamPath);
     const targetBase = isStream ? STREAM : this.cloud.base;
     const url = targetBase + upstreamPath + (query ? '?' + query : '');
 
