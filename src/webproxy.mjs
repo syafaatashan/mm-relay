@@ -96,6 +96,39 @@ export class WebProxy {
     return fetch(url, { ...opts, headers, redirect: 'manual' });
   }
 
+  // Gabungkan daftar sesi dari beberapa akun pool milik satu pengunjung.
+  async mergeSessions(buf, upstreamPath, visitorId, primaryAcc) {
+    try {
+      const ids = (this.vault.visitorAccounts ? this.vault.visitorAccounts(visitorId) : []).filter((id) => id && id !== primaryAcc.id);
+      if (!ids.length) return buf;
+      const base = JSON.parse(buf.toString('utf8'));
+      const seen = new Set((base.sessions || []).map((x) => String((x.session || x).session_id || '')));
+      for (const id of ids.slice(0, 12)) {
+        const acc = this.pool.byId(id);
+        if (!acc) continue;
+        try {
+          const token = await this.pool.tokenFor(acc);
+          const agentId = await this.pool.agentIdFor(acc);
+          const p = /tree$/.test(upstreamPath)
+            ? '/minimax-cloud/api/v1/sidebar/session/tree'
+            : '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + '/session';
+          const j = await this.cloud.call({ method: 'GET', path: p, query: { limit: 100, client: 'desktop' }, token });
+          const list = j.sessions || (j.data && j.data.sessions) || [];
+          for (const item of list) {
+            const sid = String((item.session || item).session_id || '');
+            if (!sid || seen.has(sid)) continue;
+            seen.add(sid);
+            base.sessions.push(item);
+          }
+        } catch { /* akun tidak bisa dipakai */ }
+      }
+      base.sessions.sort((a, b) => Number(((b.session || b).updated_at) || 0) - Number(((a.session || a).updated_at) || 0));
+      return Buffer.from(JSON.stringify(base), 'utf8');
+    } catch (e) {
+      return buf;
+    }
+  }
+
   // ---------- alias & migrasi sesi ----------
   aliasOf(sessionId) {
     const rec = this.vault.sessions[sessionId];
@@ -268,7 +301,12 @@ export class WebProxy {
       }
       return res.end();
     }
-    const buf = Buffer.from(await up.arrayBuffer());
+    let buf = Buffer.from(await up.arrayBuffer());
+    // Riwayat sesi: gabungkan dari SEMUA akun yang pernah dipakai pengunjung ini,
+    // supaya sidebar lengkap walau sesi tersebar di beberapa akun pool.
+    if (req.method === 'GET' && /\/minimax-cloud\/api\/v1\/(sidebar\/session\/tree|agent\/[^/]+\/session)$/.test(upstreamPath)) {
+      buf = await this.mergeSessions(buf, upstreamPath, visitorId, acc);
+    }
     // Daftar agent -> petakan agentId ke akun ini (durable). Tanpa ini, daftar
     // agent dari akun A bisa dipakai buat create session di akun B.
     if (/\/minimax-cloud\/api\/v1\/agent$/.test(upstreamPath)) {

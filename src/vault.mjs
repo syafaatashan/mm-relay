@@ -187,8 +187,26 @@ export class Vault {
   // 'session ownership denied' dari vendor.
   pinVisitor(visitorId, accountId) {
     if (!visitorId || !accountId) return;
-    this.data.visitors[visitorId] = { accountId, at: Date.now() };
+    const rec = this.data.visitors[visitorId] || { accountId, accounts: [], at: Date.now() };
+    rec.accountId = accountId;
+    rec.at = Date.now();
+    const list = Array.isArray(rec.accounts) ? rec.accounts : [];
+    if (!list.includes(accountId)) {
+      list.push(accountId);
+      // Riwayat dibatasi: hanya akun yang pernah dipakai pengunjung ini.
+      while (list.length > 12) list.shift();
+    }
+    rec.accounts = list;
+    this.data.visitors[visitorId] = rec;
     this.saveSoon();
+  }
+
+  visitorAccounts(visitorId) {
+    const rec = this.data.visitors[visitorId];
+    if (!rec) return [];
+    const list = Array.isArray(rec.accounts) ? rec.accounts.slice() : [];
+    if (rec.accountId && !list.includes(rec.accountId)) list.unshift(rec.accountId);
+    return list;
   }
 
   ownerOfVisitor(visitorId) {

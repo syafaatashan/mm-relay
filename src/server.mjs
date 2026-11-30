@@ -69,6 +69,8 @@ const MAIN_EMAIL = MAIN ? MAIN.email : '';
 const MAIN_PASSWORD = MAIN ? MAIN.password : '';
 const INJECT_JS = (() => { try { return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'inject.js'), 'utf8'); } catch { return ''; } })();
 const UI_FILES = {
+  '/ui-app': ['index.html', 'text/html; charset=utf-8'],
+  '/ui-app/': ['index.html', 'text/html; charset=utf-8'],
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/ui/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -202,7 +204,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, uptimeSec: Math.round(process.uptime()), pool: pool.status(), sessions: Object.keys(vault.sessions).length, time: new Date().toISOString() });
     }
     // --- WEB ASLI agent.minimax.io (mode utama) ---
-    if (WEB_MODE && !p.startsWith('/ui/') && p !== '/v1/chat/completions' && p !== '/v1/models' && !p.startsWith('/v1/sessions') && !p.startsWith('/ops/')) {
+    if (WEB_MODE && !p.startsWith('/ui/') && !p.startsWith('/ui-app') && p !== '/v1/chat/completions' && p !== '/v1/models' && !p.startsWith('/v1/sessions') && !p.startsWith('/ops/')) {
       const visitorId = webProxy.visitorId(req, res);
       if (p === '/__mm/inject.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
@@ -237,7 +239,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // UI web (publik, kunci ditanyakan di browser)
-    if ((p === '/' || p === '/index.html' || p === '/ui/style.css' || p === '/ui/app.js') && (req.method === 'GET' || req.method === 'HEAD')) {
+    if ((p === '/ui-app' || p === '/ui-app/' || p === '/index.html' || p === '/ui/style.css' || p === '/ui/app.js') && (req.method === 'GET' || req.method === 'HEAD')) {
       if (serveUi(p, res)) return;
     }
 
@@ -262,16 +264,40 @@ const server = http.createServer(async (req, res) => {
       const content = String((last && last.content) || body.prompt || '').trim();
       if (!content) return json(res, 400, { error: 'messages kosong' });
       const sessionId = String(body.session_id || body.sessionId || url.searchParams.get('session_id') || '');
-      const out = await turn.runTurn(sessionId, content, { title: body.title });
       if (body.stream) {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'x-mm-session-id': out.sessionId, 'x-mm-account': out.accountId });
-        const chunk = (d) => res.write('data: ' + JSON.stringify(d) + '\n\n');
+        // Alirkan SEBENARNYA: chunk OpenAI dikirim saat teks tiba, bukan setelah turn selesai.
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
         const id = 'chatcmpl-' + crypto.randomUUID();
-        chunk({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model || MODELS[0], choices: [{ index: 0, delta: { role: 'assistant', content: out.text }, finish_reason: null }] });
-        chunk({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model || MODELS[0], choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
-        res.write('data: [DONE]\n\n');
+        const created = Math.floor(Date.now() / 1000);
+        const chunk = (delta, finish) => {
+          const payload = { id, object: 'chat.completion.chunk', created, model: body.model || MODELS[0], choices: [{ index: 0, delta: delta, finish_reason: finish || null }] };
+          res.write('data: ' + JSON.stringify(payload) + '\n\n');
+        };
+        let opened = false;
+        try {
+          const out = await turn.runTurn(sessionId, content, {
+            title: body.title,
+            onDelta: (piece, final, reasoning) => {
+              if (final) return;                  // pesan final = teks lengkap, bukan delta
+              if (!opened) { chunk({ role: 'assistant', content: '' }); opened = true; }
+              // 'thinking' agent dikirim lebih dulu -> streamed sebagai reasoning
+              // supaya klien tidak menunggu sampai jawaban selesai.
+              if (reasoning) chunk({ reasoning_content: piece });
+              else chunk({ content: piece });
+            },
+          });
+          res.setHeader('x-mm-session-id', out.sessionId);
+          res.setHeader('x-mm-account', out.accountId);
+          if (!opened) chunk({ role: 'assistant', content: out.text });
+          chunk({}, 'stop');
+          res.write('data: [DONE]\n\n');
+        } catch (e) {
+          chunk({ content: '\n\n[relay] ' + String((e && e.message) || e).slice(0, 200) }, 'stop');
+          res.write('data: [DONE]\n\n');
+        }
         return res.end();
       }
+      const out = await turn.runTurn(sessionId, content, { title: body.title });
       return json(res, 200, {
         id: 'chatcmpl-' + crypto.randomUUID(), object: 'chat.completion', created: Math.floor(Date.now() / 1000),
         model: body.model || MODELS[0], session_id: out.sessionId, account_id: out.accountId, migrated: out.migrated,

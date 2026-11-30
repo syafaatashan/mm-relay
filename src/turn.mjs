@@ -65,6 +65,7 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
   }
 
   async function runTurn(sessionId, content, opts) {
+    // onDelta(text): callback per potongan teks agar bisa dialirkan ke pemanggil.
     const o = opts || {};
     const excluded = [];
     let acc = await accountForSession(sessionId);
@@ -101,7 +102,23 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
 
       try {
         const res = await cloud.streamMessage(sid, content, token, { timeoutMs: o.timeoutMs || 900000 });
-        const parsed = await cloud.readSse ? await cloud.readSse(res) : await (await import('./cloud.mjs')).readSse(res);
+        const onFrame = opts.onDelta ? (o) => {
+      if (!o) return;
+      if (o.type === 6 && o.agent_message_chunk) {
+        const ch = o.agent_message_chunk;
+        // Isi 'thinking' dikirim lebih dulu (agen berpikir sebelum menjawab).
+        // flowed sebagai reasoning supaya klien streaming tidak menunggu.
+        if (typeof ch.thinking_content === 'string' && ch.thinking_content) {
+          opts.onDelta(ch.thinking_content, false, true);
+        }
+        if (typeof ch.msg_content === 'string' && ch.msg_content) {
+          opts.onDelta(ch.msg_content, false, false);
+        }
+      } else if (o.type === 2 && o.agent_message && o.agent_message.role === 'assistant' && typeof o.agent_message.msg_content === 'string') {
+        opts.onDelta(o.agent_message.msg_content, true, false);
+      }
+    } : null;
+    const parsed = await cloud.readSse ? await cloud.readSse(res, onFrame) : await (await import('./cloud.mjs')).readSse(res, onFrame);
         const trigger = parsed.err || detectCreditError(parsed.text);
         if (!trigger) {
           pool.creditFor(acc).catch(() => {});

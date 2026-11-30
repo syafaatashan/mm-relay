@@ -55,6 +55,10 @@ export function signinParams(overrides) {
   }, overrides || {});
 }
 
+// Host streaming resmi MiniMax. agent.minimax.io membalas SSE sekaligus di akhir
+// (frame pertama ~16 dtk); agent-stream.minimax.io mengalir (frame pertama ~0,6 dtk).
+export const STREAM_BASE = 'https://agent-stream.minimax.io';
+
 export class MiniMaxCloud {
   constructor(opts) {
     this.base = (opts && opts.base || CLOUD).replace(/\/+$/, '');
@@ -181,7 +185,12 @@ export class MiniMaxCloud {
     const headers = this.headers(token, rawBody);
     headers['Content-Type'] = 'application/json';
     headers['Accept'] = 'text/event-stream';
-    const res = await fetch(this.url('/minimax-cloud/api/v1/session/' + encodeURIComponent(sid) + '/message'), {
+    // SSE -> HOST STREAMING. Host biasa (agent.minimax.io) membalas SSE
+    // sekaligus di akhir turn (frame pertama ~16 dtk) -> teks baru muncul
+    // setelah selesai. Host streaming mengalir frame demi frame.
+    const url = this.url('/minimax-cloud/api/v1/session/' + encodeURIComponent(sid) + '/message');
+    const target = url.replace(/^https?:\/\/[^/]+/, STREAM_BASE);
+    const res = await fetch(target, {
       method: 'POST', headers, body: rawBody, signal: AbortSignal.timeout(o.timeoutMs || 900000),
     });
     if (!res.ok) {
