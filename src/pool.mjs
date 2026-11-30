@@ -267,7 +267,8 @@ export class Pool {
       return { skipped: true, reason: 'refresh lock dimiliki proses lain' };
     }
     const margin = thresholdHours * 60 * 60 * 1000;
-    const targets = this.accounts.filter((a) => a.refreshToken && !this.isExcluded(a) && Number(a.expiresAtMs || 0) - Date.now() <= margin);
+    // Akun utama ikut di-refresh: refresh hanya memperpanjang token, TIDAK memakai kredit.
+    const targets = this.accounts.filter((a) => a.refreshToken && Number(a.expiresAtMs || 0) - Date.now() <= margin);
     const stats = { total: targets.length, ok: 0, fail: 0, dead: 0 };
     let idx = 0;
     const worker = async () => {

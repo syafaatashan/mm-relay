@@ -59,7 +59,7 @@ export class Vault {
   constructor({ file, passphrase }) {
     this.file = file;
     this.passphrase = passphrase || resolvePassphrase();
-    this.data = { v: 1, accounts: [], sessions: {}, agents: {}, visitors: {}, updatedAt: 0 };
+    this.data = { v: 1, accounts: [], sessions: {}, agents: {}, visitors: {}, transcripts: {}, updatedAt: 0 };
     this._dirty = false;
     this._timer = null;
   }
@@ -71,7 +71,7 @@ export class Vault {
     try {
       const parsed = decryptJson(blob, this.passphrase);
       if (parsed && Array.isArray(parsed.accounts)) {
-        this.data = { v: 1, accounts: parsed.accounts, sessions: parsed.sessions || {}, agents: parsed.agents || {}, visitors: parsed.visitors || {}, updatedAt: parsed.updatedAt || 0 };
+        this.data = { v: 1, accounts: parsed.accounts, sessions: parsed.sessions || {}, agents: parsed.agents || {}, visitors: parsed.visitors || {}, transcripts: parsed.transcripts || {}, updatedAt: parsed.updatedAt || 0 };
       }
     } catch (e) {
       throw new Error('vault tidak bisa dibuka: ' + String(e.message || e).slice(0, 140));
@@ -136,6 +136,10 @@ export class Vault {
     for (const [aid, info] of Object.entries(diskAgents)) {
       const cur = this.data.agents[aid];
       if (!cur || Number(info.at || 0) >= Number(cur.at || 0)) this.data.agents[aid] = info;
+    }
+    const diskTranscripts = disk.transcripts || {};
+    for (const [sid, msgs] of Object.entries(diskTranscripts)) {
+      if (!this.data.transcripts[sid]) this.data.transcripts[sid] = msgs;
     }
     const diskVisitors = disk.visitors || {};
     for (const [vid, info] of Object.entries(diskVisitors)) {
@@ -212,6 +216,21 @@ export class Vault {
   ownerOfVisitor(visitorId) {
     const rec = this.data.visitors[visitorId];
     return rec ? rec.accountId : null;
+  }
+
+  // Transkrip percakapan (disimpan relay, supaya sesi di akun pool bisa dihapus).
+  setTranscript(sessionId, messages) {
+    if (!sessionId) return;
+    this.data.transcripts[sessionId] = messages;
+    this.saveSoon();
+  }
+
+  getTranscript(sessionId) {
+    return this.data.transcripts[sessionId] || null;
+  }
+
+  dropTranscript(sessionId) {
+    if (this.data.transcripts[sessionId]) { delete this.data.transcripts[sessionId]; this.saveSoon(); }
   }
 
   ownerOfAgent(agentId) {

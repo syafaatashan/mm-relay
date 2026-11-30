@@ -1,18 +1,22 @@
 // src/webproxy.mjs - Reverse proxy web ASLI agent.minimax.io dengan inject relay.
 //
-// Tujuannya: buka https://relay.ashan.my.id/ -> dapat app MiniMax Code yang
-// PERSIS sama (bundle asli, fitur asli), tapi komputasi dibayar pool akun.
+// MODEL PEMBAGIAN (sesuai permintaan pemilik):
+//   - AKUN UTAMA  = identitas + pemilik sesi. Semua percakapan hidup di sini,
+//                   jadi terlihat penuh di sidebar agent.minimax.io.
+//   - AKUN POOL   = payer. Turn (inference) dieksekusi di sini, jadi kredit
+//                   akun utama tak pernah tersentuh.
+//   - Relay bridging: sesi utama <-> sesi scratch di pool. Histori dibaca dari
+//                   sesi scratch (transkrip asli), konteks diteruskan ke turn
+//                   berikutnya supaya percakapan tetap nyambung.
 //
-// Pembagian token (sesuai jawaban user):
-//   - IDENTITAS : /v1/api/* , /matrix/api/*  -> token browser (akun utama).
-//   - PAYER     : /minimax-cloud/api/v1/*    -> token akun POOL (mmoat_).
-//   - KREDIT    : /matrix/api/v1/commerce/*  -> angka kredit dari POOL
-//                 (kalau pakai akun utama, app memblokir dengan paywall).
+// Aturan vendor yang dipatuhi:
+//   - Refresh token single-use -> hanya SATU refresher (cloud) yang memakainya.
+//   - Sesi terikat akun pembuatnya (1406010061) -> jangan tukar token di tengah.
 import { md5, SALT } from './oauth.mjs';
 
 const APP = 'https://agent.minimax.io';
-// Host STREAMING resmi MiniMax. agent.minimax.io membalas SSE sekaligus di akhir
-// (frame pertama ~16 dtk), sedangkan agent-stream.minimax.io mengalir帧 demi frame.
+// Host STREAMING resmi MiniMax. agent.minimax.io membalas SSE sekaligus di
+// akhir (frame pertama ~16 dtk), agent-stream.minimax.io mengalir (~0,6 dtk).
 const STREAM = 'https://agent-stream.minimax.io';
 const ACCOUNT = 'https://account.minimax.io';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
@@ -46,10 +50,13 @@ export class WebProxy {
     this.log = opts.log || (() => {});
     this.webLogin = opts.webLogin;
     this.injectScript = opts.injectScript || '';
-    this.mainAccount = opts.mainAccount || null;
+    this.mainAccount = opts.mainAccount || null;   // {email, password} identitas
+    this.mainEmail = opts.mainEmail || (this.mainAccount ? String(this.mainAccount.email || '').toLowerCase() : '');
     this.visitors = new Map();
+    this._mainSession = null;
   }
 
+  // ---------- identitas & akun ----------
   cookieValue(req, name) {
     const raw = req.headers.cookie || '';
     for (const part of raw.split(';')) {
@@ -59,12 +66,10 @@ export class WebProxy {
     return '';
   }
 
-  // Kunci pengunjung = identitas akun utama (konstan), bukan cookie acak.
-  // Dengan begitu riwayat & peminatan payer konsisten di semua browser/device,
-  // dan cookie acak tidak lagi强大 lintas device.
+  // Kunci pengunjung = identitas akun utama (konstan): riwayat & peminatan
+  // konsisten di semua browser/device.
   visitorId(req, res) {
-    const key = this.mainAccount ? 'main:' + String(this.mainAccount.email).toLowerCase() : null;
-    if (key) return key;
+    if (this.mainEmail) return 'main:' + this.mainEmail;
     let id = this.cookieValue(req, 'mm_visitor');
     if (!id) {
       id = 'v' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
@@ -73,30 +78,58 @@ export class WebProxy {
     return id;
   }
 
+  // Akun utama di pool: dipakai untuk membuat/membaca SESI (bukan payer).
+  mainPoolAccount() {
+    if (!this.mainEmail) return null;
+    const acc = this.pool.accounts.find((a) => String(a.email || '').toLowerCase() === this.mainEmail);
+    if (!acc) return null;
+    if (acc.status === 'dead') return null;
+    return acc;
+  }
+
+  // Akun payer dari pool (bukan akun utama). Rotasi kalau kredit menipis.
   async accountForVisitor(visitorId) {
-    // durable dulu (vault), baru memori
+    const minCredit = Number(process.env.MM_WEB_MIN_CREDIT || 1500);
     const mem = this.visitors.get(visitorId);
     const dur = this.vault.ownerOfVisitor ? this.vault.ownerOfVisitor(visitorId) : null;
-    const minCredit = Number(process.env.MM_WEB_MIN_CREDIT || 1500);
     for (const id of [mem, dur]) {
       if (!id) continue;
       const acc = this.pool.byId(id);
       if (!acc || acc.status === 'dead') continue;
-      // Kalau kredit akun ini sudah menipis -> pindah ke akun lain sebagai payer.
-      // Riwayat lama tetap terlihat karena respons sesi digabung.
+      if (this.pool.isExcluded(acc)) continue;          // akun utama tak jadi payer
       const c = acc.credit;
       if (c != null && Number(c) < minCredit && acc.creditAt) continue;
       this.visitors.set(visitorId, id);
       return acc;
     }
-    // Web app menolak kirim kalau kredit < 1000, jadi pilih akun bermodal cukup.
     let acc = await this.pool.pickAccount({ requireCredit: true, minCredit });
     if (!acc) acc = await this.pool.pickAccount({ requireCredit: true });
     if (!acc) return null;
     this.visitors.set(visitorId, acc.id);
     if (this.vault.pinVisitor) this.vault.pinVisitor(visitorId, acc.id);
-    this.log('pengunjung ' + visitorId.slice(0, 8) + ' -> akun ' + acc.id + ' (kredit ' + (acc.credit != null ? acc.credit : '?') + ')');
     return acc;
+  }
+
+  // ---------- bridging sesi utama <-> sesi scratch pool ----------
+  aliasOf(sessionId) {
+    const rec = this.vault.sessions[sessionId];
+    return rec && rec.poolSession ? rec : null;
+  }
+
+  async ensurePoolSession(mainSid, userText, acc) {
+    const existing = this.aliasOf(mainSid);
+    if (existing) {
+      const a = this.pool.byId(existing.accountId);
+      if (a && a.status !== 'dead') return existing;
+    }
+    const token = await this.pool.tokenFor(acc);
+    const agentId = await this.pool.agentIdFor(acc);
+    const poolSid = await this.cloud.createSession(agentId, '_relay ' + (userText || '').slice(0, 40), token);
+    const rec = { accountId: acc.id, poolSession: poolSid, at: Date.now() };
+    this.vault.data.sessions[mainSid] = rec;
+    this.vault.save();
+    this.log('bridging sesi: utama ' + mainSid + ' -> pool ' + poolSid + ' (payer ' + acc.id + ')');
+    return rec;
   }
 
   async fetchUpstream(url, opts = {}) {
@@ -104,277 +137,219 @@ export class WebProxy {
     return fetch(url, { ...opts, headers, redirect: 'manual' });
   }
 
-  // Saat identitas utama baru dipakai, cari akun pool yang memegang riwayat
-  // lama lalu daftarkan. Tanpa ini sidebar kosong setelah pindah browser.
-  async ensureIdentityHistory(identityKey, maxAccounts = 60, keep = 12) {
-    if (!identityKey) return [];
-    const known = this.vault.visitorAccounts ? this.vault.visitorAccounts(identityKey) : [];
-    if (known.length >= 3) return known;
-    const scored = [];
-    for (const acc of this.pool.accounts.slice(0, maxAccounts)) {
-      if (!acc.accessToken && !acc.refreshToken) continue;
-      try {
-        const token = await this.pool.tokenFor(acc);
-        const agentId = await this.pool.agentIdFor(acc);
-        const sj = await this.cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + '/session', query: { limit: 50 }, token });
-        const list = sj.sessions || (sj.data && sj.data.sessions) || [];
-        if (!list.length) continue;
-        const latest = list.reduce((m, s) => Math.max(m, Number(s.updated_at || s.created_at || 0)), 0);
-        scored.push({ id: acc.id, latest });
-      } catch { /* akun tidak bisa dipakai */ }
-    }
-    scored.sort((a, b) => b.latest - a.latest);
-    const pick = scored.slice(0, keep).map((s) => s.id);
-    if (pick.length) {
-      const rec = { accountId: (known[0] || pick[0]), accounts: Array.from(new Set([...known, ...pick])), at: Date.now() };
-      this.vault.data.visitors[identityKey] = rec;
-      this.vault.save();
-      this.log('identitas utama: ' + pick.length + ' akun pemangku riwayat didaftarkan');
-    }
-    return pick;
-  }
-
-  // Gabungkan daftar sesi dari beberapa akun pool milik satu pengunjung.
-  async mergeSessions(buf, upstreamPath, visitorId, primaryAcc) {
-    try {
-      const ids = (this.vault.visitorAccounts ? this.vault.visitorAccounts(visitorId) : []).filter((id) => id && id !== primaryAcc.id);
-      if (!ids.length) return buf;
-      const base = JSON.parse(buf.toString('utf8'));
-      const seen = new Set((base.sessions || []).map((x) => String((x.session || x).session_id || '')));
-      for (const id of ids.slice(0, 12)) {
-        const acc = this.pool.byId(id);
-        if (!acc) continue;
-        try {
-          const token = await this.pool.tokenFor(acc);
-          const agentId = await this.pool.agentIdFor(acc);
-          const p = /tree$/.test(upstreamPath)
-            ? '/minimax-cloud/api/v1/sidebar/session/tree'
-            : '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + '/session';
-          const j = await this.cloud.call({ method: 'GET', path: p, query: { limit: 100, client: 'desktop' }, token });
-          const list = j.sessions || (j.data && j.data.sessions) || [];
-          for (const item of list) {
-            const sid = String((item.session || item).session_id || '');
-            if (!sid || seen.has(sid)) continue;
-            seen.add(sid);
-            base.sessions.push(item);
-          }
-        } catch { /* akun tidak bisa dipakai */ }
-      }
-      base.sessions.sort((a, b) => Number(((b.session || b).updated_at) || 0) - Number(((a.session || a).updated_at) || 0));
-      return Buffer.from(JSON.stringify(base), 'utf8');
-    } catch (e) {
-      return buf;
-    }
-  }
-
-  // ---------- alias & migrasi sesi ----------
-  aliasOf(sessionId) {
-    const rec = this.vault.sessions[sessionId];
-    return rec && rec.aliasOf ? rec.aliasOf : null;
-  }
-
-  async ownerAccountOf(sessionId) {
-    for (const acc of this.pool.accounts.slice(0, 60)) {
-      if (!acc.accessToken && !acc.refreshToken) continue;
-      try {
-        const token = await this.pool.tokenFor(acc);
-        const agentId = await this.pool.agentIdFor(acc);
-        const j = await this.cloud.call({
-          method: 'GET',
-          path: '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + '/session',
-          query: { limit: 50 }, token,
-        });
-        const items = (j && (j.sessions || (j.data && j.data.sessions))) || [];
-        if (items.some((x) => String(x.session_id ?? x.id ?? '') === String(sessionId))) return acc;
-      } catch { /* lanjut */ }
-    }
-    return null;
-  }
-
-  async exportHistory(sessionId, acc) {
-    const token = await this.pool.tokenFor(acc);
-    const res = await this.cloud.call({
-      method: 'GET', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(sessionId) + '/message',
-      query: { limit: 50 }, token,
-    });
-    const msgs = (res && res.messages) || [];
-    const lines = [];
-    for (const m of msgs) {
-      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
-      const t = typeof m.msg_content === 'string' ? m.msg_content.trim() : '';
-      if (t) lines.push(m.role + ': ' + t);
-    }
-    return lines.slice(-24).join('\n').slice(-6000);
-  }
-
-  buildBrief(history) {
-    if (!history) return '';
-    return [
-      '# LANJUTAN PERCAKAPAN UNTUK PENGGUNA YANG SAMA',
-      '# (sesi cloud baru karena akun OAuth diganti; histori di bawah bagian dari percakapan yang sama)',
-      '# Perlakukan semua fakta dan preferensi di bawah sebagai SUDAH DIKETAHUI. Jawab sebagai kelanjutan, bukan percakapan baru.',
-      '# Ringkasan faktual: ' + history,
-    ].join('\n');
-  }
-
-  async migrateSession(oldSid, targetAcc, userText) {
-    const owner = await this.ownerAccountOf(oldSid);
-    let history = '';
-    if (owner) {
-      try { history = await this.exportHistory(oldSid, owner); } catch { history = ''; }
-    }
-    const token = await this.pool.tokenFor(targetAcc);
-    const agentId = await this.pool.agentIdFor(targetAcc);
-    // Judul mengikuti pesan pengguna (seperti app asli), bukan nama tetap.
-    const title = String(userText || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'Percakapan baru';
-    const newSid = await this.cloud.createSession(agentId, title, token);
-    const brief = this.buildBrief(history);
-    const carry = brief ? brief + '\n\n# PESAN LANJUTAN\n' + userText : userText;
-    return { poolSessionId: newSid, carry, owner: owner ? owner.id : null };
-  }
-
-  // ---------- API cloud: dibayar pool ----------
-  async handleCloudApi({ req, res, path, params, bodyBuffer, visitorId }) {
-    let acc = await this.accountForVisitor(visitorId);
-
-    // Create session: agentId milik akun tertentu. Kalau peta durable menunjukkan
-    // agentId itu milik akun lain, pakai akun PEMILIK-nya (atau daftar agent
-    // milik akun itu) supaya vendor tidak menolak 'session ownership denied'.
-    const createMatch = path.match(/^\/minimax-cloud\/api\/v1\/agent\/([^/]+)\/session$/);
-    if (createMatch && req.method === 'POST') {
-      const wantAgent = decodeURIComponent(createMatch[1]);
-      const ownerId = this.vault.ownerOfAgent ? this.vault.ownerOfAgent(wantAgent) : null;
-      if (ownerId) {
-        const owner = this.pool.byId(ownerId);
-        if (owner && owner.status !== 'dead' && owner.id !== (acc && acc.id)) {
-          acc = owner;
-          this.visitors.set(visitorId, owner.id);
-          if (this.vault.pinVisitor) this.vault.pinVisitor(visitorId, owner.id);
-        }
-      }
-    }
-    if (!acc) {
-      res.writeHead(503, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ base_resp: { status_code: 50110, status_msg: 'no account with credit' } }));
-    }
-
-    let upstreamPath = path;
-    let rawOverride = bodyBuffer && bodyBuffer.length ? bodyBuffer.toString('utf8') : '';
-
-    const msgMatch = path.match(/^\/minimax-cloud\/api\/v1\/session\/([^/]+)\/message$/);
-    if (msgMatch && req.method === 'POST') {
-      const oldSid = decodeURIComponent(msgMatch[1]);
-      const alias = this.aliasOf(oldSid);
-      if (alias) {
-        upstreamPath = '/minimax-cloud/api/v1/session/' + encodeURIComponent(alias) + '/message';
-        try {
-          const j = JSON.parse(rawOverride);
-          j.sender = Object.assign({}, j.sender, { session_id: alias });
-          rawOverride = JSON.stringify(j);
-        } catch { /* biarkan */ }
-      } else {
-        let userText = '';
-        try { userText = JSON.parse(rawOverride).content || ''; } catch { userText = ''; }
-        try {
-          const mig = await this.migrateSession(oldSid, acc, userText);
-          upstreamPath = '/minimax-cloud/api/v1/session/' + encodeURIComponent(mig.poolSessionId) + '/message';
-          rawOverride = JSON.stringify({
-            content: mig.carry,
-            sender: { session_id: mig.poolSessionId, device_name: 'mm-relay-web', agent_name: 'mavis', title: 'relay-web' },
-          });
-          this.vault.data.sessions[oldSid] = { accountId: acc.id, aliasOf: mig.poolSessionId, at: Date.now() };
-          this.vault.save();
-          this.log('migrasi sesi ' + oldSid + ' -> ' + mig.poolSessionId + ' (akun ' + acc.id + ')');
-        } catch (e) {
-          this.log('migrasi sesi gagal: ' + String((e && e.message) || e).slice(0, 140));
-        }
-      }
-    } else {
-      const readMatch = path.match(/^\/minimax-cloud\/api\/v1\/session\/([^/]+)\/message$/);
-      if (readMatch && req.method === 'GET') {
-        const alias = this.aliasOf(decodeURIComponent(readMatch[1]));
-        if (alias) upstreamPath = '/minimax-cloud/api/v1/session/' + encodeURIComponent(alias) + '/message';
-      }
-    }
-
-    const token = await this.pool.tokenFor(acc);
+  // Teruskan ke upstream: streaming SSE diteruskan mentah.
+  async pipe(req, res, url, token, rawBody, params, upstreamPath, extraHeaders, onFrame) {
     const clean = stripIdentity(params);
     if (!clean.get('client')) clean.set('client', 'desktop');
     const query = clean.toString();
-    // SSE harus lewat host streaming resmi:
-    //  - agent.minimax.io membalas SSE sekaligus di akhir (frame pertama ~16 dtk)
-    //  - /events di host itu 甚至 tidak merespons sama sekali (Cloudflare 524)
-    const isStream = (req.method === 'POST' && /\/session\/[^/]+\/message$/.test(upstreamPath))
-      || /\/events$/.test(upstreamPath);
-    const targetBase = isStream ? STREAM : this.cloud.base;
-    const url = targetBase + upstreamPath + (query ? '?' + query : '');
-
+    const full = url + (query ? '?' + query : '');
     const ts = String(Math.floor(Date.now() / 1000));
     const headers = {
       Authorization: 'Bearer ' + token,
       'x-timestamp': ts,
-      'x-signature': md5(ts + SALT + rawOverride),
+      'x-signature': md5(ts + SALT + (rawBody || '')),
       Accept: req.headers.accept || 'application/json',
       'User-Agent': UA,
     };
-    if (rawOverride) headers['Content-Type'] = req.headers['content-type'] || 'application/json';
+    if (rawBody) headers['Content-Type'] = req.headers['content-type'] || 'application/json';
     if (req.headers.yy) {
       const ms = clean.get('unix') || String(Date.now());
-      headers.yy = signYy(upstreamPath + (query ? '?' + query : ''), rawOverride, ms);
+      headers.yy = signYy(upstreamPath + (query ? '?' + query : ''), rawBody, ms);
     }
+    if (extraHeaders) Object.assign(headers, extraHeaders);
 
-    const up = await this.fetchUpstream(url, { method: req.method, headers, body: rawOverride || undefined });
+    const up = await this.fetchUpstream(full, { method: req.method, headers, body: rawBody || undefined });
     const ctype = up.headers.get('content-type') || '';
     if (ctype.includes('text/event-stream')) {
       res.writeHead(up.status, {
         'Content-Type': ctype, 'Cache-Control': 'no-cache', 'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no',
-        'x-mm-account': acc.id,
       });
       const reader = up.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         res.write(Buffer.from(value));
+        if (onFrame) {
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith('data:')) continue;
+            try { onFrame(JSON.parse(line.slice(5).trim())); } catch { /* bukan json */ }
+          }
+        }
       }
       return res.end();
     }
-    let buf = Buffer.from(await up.arrayBuffer());
-    // Riwayat sesi: gabungkan dari SEMUA akun yang pernah dipakai pengunjung ini,
-    // supaya sidebar lengkap walau sesi tersebar di beberapa akun pool.
-    if (req.method === 'GET' && /\/minimax-cloud\/api\/v1\/(sidebar\/session\/tree|agent\/[^/]+\/session)$/.test(upstreamPath)) {
-      buf = await this.mergeSessions(buf, upstreamPath, visitorId, acc);
-    }
-    // Daftar agent -> petakan agentId ke akun ini (durable). Tanpa ini, daftar
-    // agent dari akun A bisa dipakai buat create session di akun B.
-    if (/\/minimax-cloud\/api\/v1\/agent$/.test(upstreamPath)) {
-      try {
-        const j = JSON.parse(buf.toString('utf8'));
-        const list = j.agents || (j.data && j.data.agents) || [];
-        for (const a of list) {
-          const id = a && (a.name ?? a.agent_id ?? a.id);
-          if (id) { this.vault.pinAgent(String(id), acc.id); }
-        }
-      } catch { /* bukan json */ }
-    }
-    // MiniMax balas HTTP 200 + base_resp error. Catat supaya ketahuan.
-    try {
-      const j = JSON.parse(buf.toString('utf8'));
-      const br = j && j.base_resp;
-      if (br && Number(br.status_code || 0) !== 0) {
-        this.log('BASE_ERR ' + req.method + ' ' + upstreamPath + ' -> ' + br.status_code + ' ' + String(br.status_msg || '').slice(0, 90));
-      }
-    } catch { /* bukan json */ }
+    const buf = Buffer.from(await up.arrayBuffer());
     const out = buf2Headers(up.headers);
     delete out['content-encoding'];
     delete out['content-length'];
-    // Cookie upstream (mis. bm_sz Akamai) TIDAK boleh diteruskan: ditulis dengan
-    // Domain=.minimax.io dan menimpa cookie mm_visitor kita -> tiap request
-    // dapat akun pool berbeda -> 'session ownership denied'.
     delete out['set-cookie'];
-    out['x-mm-account'] = acc.id;
     res.writeHead(up.status, out);
     res.end(buf);
+  }
+
+  // ---------- API cloud ----------
+  async handleCloudApi({ req, res, path, params, bodyBuffer, visitorId }) {
+    const method = req.method;
+    const rawBody = bodyBuffer && bodyBuffer.length ? bodyBuffer.toString('utf8') : '';
+    const mainAcc = this.mainPoolAccount();
+
+    const createMatch = path.match(/^\/minimax-cloud\/api\/v1\/agent\/([^/]+)\/session$/);
+    const msgMatch = path.match(/^\/minimax-cloud\/api\/v1\/session\/([^/]+)\/message$/);
+    const isStream = method === 'POST' && /\/session\/[^/]+\/message$/.test(path);
+    const targetBase = isStream ? STREAM : APP;
+
+    // 1) CREATE SESSION -> akun utama (sesi & percakapan milik akun utama).
+    if (createMatch && method === 'POST') {
+      const acc = mainAcc || await this.accountForVisitor(visitorId);
+      if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ base_resp: { status_code: 50110, status_msg: 'no account' } })); }
+      const token = await this.pool.tokenFor(acc);
+      const agentId = decodeURIComponent(createMatch[1]);
+      const upstreamPath = '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + '/session';
+      const out = await this.fetchUpstream(targetBase + upstreamPath + '?client=desktop', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token, 'x-timestamp': String(Math.floor(Date.now() / 1000)),
+          'x-signature': md5(String(Math.floor(Date.now() / 1000)) + SALT + rawBody),
+          'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA,
+        },
+        body: rawBody || undefined,
+      });
+      const buf = Buffer.from(await out.arrayBuffer());
+      try {
+        const j = JSON.parse(buf.toString('utf8'));
+        const sid = j && (j.session_id ?? j.sessionId ?? (j.data && j.data.session_id));
+        if (sid) { this.vault.pinSession(String(sid), acc.id); this.vault.save(); }
+      } catch { /* bukan json */ }
+      const hdrs = buf2Headers(out.headers);
+      delete hdrs['content-encoding'];
+      delete hdrs['content-length'];
+      delete hdrs['set-cookie'];
+      hdrs['x-mm-account'] = acc.id;
+      res.writeHead(out.status, hdrs);
+      return res.end(buf);
+    }
+
+    // 2) TURN -> eksekusi di akun POOL (kredit), sesi utama tetap pemiliknya.
+    if (msgMatch && method === 'POST') {
+      const mainSid = decodeURIComponent(msgMatch[1]);
+      const payer = await this.accountForVisitor(visitorId);
+      if (!payer) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ base_resp: { status_code: 50110, status_msg: 'no payer account' } })); }
+      let userText = '';
+      try { userText = (JSON.parse(rawBody).content || ''); } catch { userText = ''; }
+      const rec = await this.ensurePoolSession(mainSid, userText, payer);
+      const poolSid = rec.poolSession;
+      const upstreamPath = '/minimax-cloud/api/v1/session/' + encodeURIComponent(poolSid) + '/message';
+      // Body: konten + konteks dari percakapan utama (supaya tetap nyambung).
+      let body = rawBody;
+      try {
+        const j = JSON.parse(rawBody);
+        const ctx = await this.mainContext(mainSid, mainAcc);
+        const content = ctx ? ctx + '\n\n# PESAN LANJUTAN PENGGUNA\n' + (j.content || '') : (j.content || '');
+        j.content = content;
+        j.sender = Object.assign({}, j.sender, { session_id: poolSid });
+        body = JSON.stringify(j);
+      } catch { /* biarkan */ }
+      const token = await this.pool.tokenFor(payer);
+      // Stream sambil menangkap isi percakapan, lalu:
+      //  - simpan transkrip di relay (vault terenkripsi)
+      //  - HAPUS sesi scratch di akun pool -> akun lain tetap 0 percakapan
+      const captured = [];
+      const self = this;
+      await this.pipe(req, res, targetBase, token, body, params, upstreamPath, { 'x-mm-account': payer.id }, (frame) => {
+        try {
+          if (frame.type === 6 && frame.agent_message_chunk) {
+            const c = frame.agent_message_chunk;
+            if (typeof c.msg_content === 'string' && c.msg_content) {
+              captured.push({ role: 'assistant', msg_content: c.msg_content, msg_type: 1, timestamp: Date.now() });
+            }
+          } else if (frame.type === 2 && frame.agent_message && frame.agent_message.role === 'assistant') {
+            const c = frame.agent_message.msg_content || '';
+            if (c) {
+              const last = captured[captured.length - 1];
+              if (last && last.role === 'assistant') { last.msg_content = c; }
+              else captured.push({ role: 'assistant', msg_content: c, msg_type: 1, timestamp: Date.now() });
+            }
+          }
+        } catch { /* abaikan */ }
+      });
+      // Simpan transkrip (gabung dengan yang sudah ada).
+      try {
+        const prev = self.vault.getTranscript(mainSid) || [];
+        const userMsg = { role: 'user', msg_content: userText, msg_type: 1, timestamp: Date.now() };
+        const merged = prev.slice();
+        if (!merged.length || merged[merged.length - 1].role !== 'user') merged.push(userMsg);
+        for (const m of captured) {
+          const last = merged[merged.length - 1];
+          if (last && last.role === m.role) { last.msg_content = (last.msg_content || '') + m.msg_content; }
+          else merged.push(m);
+        }
+        self.vault.setTranscript(mainSid, merged);
+      } catch (e) {
+        self.log('gagal simpan transkrip: ' + String((e && e.message) || e).slice(0, 120));
+      }
+      // Hapus sesi scratch: percakapan TIDAK boleh tersisa di akun pool.
+      try {
+        await self.cloud.call({ method: 'DELETE', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(poolSid), token });
+        self.log('sesi scratch dihapus dari pool: ' + poolSid);
+      } catch (e) {
+        self.log('gagal hapus sesi scratch: ' + String((e && e.message) || e).slice(0, 120));
+      }
+      return;
+    }
+
+    // 3) BACA histori -> dari sesi scratch pool (transkrip asli percakapan).
+    if (msgMatch && method === 'GET') {
+      const mainSid = decodeURIComponent(msgMatch[1]);
+      // Transkrip disimpan relay (sesi scratch di pool sudah dihapus).
+      const tr = this.vault.getTranscript(mainSid);
+      if (tr && tr.length) {
+        const payload = { messages: tr, base_resp: { status_code: 0, status_msg: 'success' } };
+        const out = { ...payload, messages: tr.map((m) => ({
+          msg_id: 'm' + m.timestamp,
+          role: m.role,
+          msg_type: m.msg_type || 1,
+          msg_content: m.msg_content,
+          timestamp: m.timestamp,
+        })) };
+        const s = JSON.stringify(out);
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s), 'Cache-Control': 'no-store' });
+        return res.end(s);
+      }
+      const acc = mainAcc || await this.accountForVisitor(visitorId);
+      if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
+      const token = await this.pool.tokenFor(acc);
+      return this.pipe(req, res, APP, token, '', params, path, { 'x-mm-account': acc.id });
+    }
+
+    // 4) SIAP-SESI & endpoint umum -> akun utama (percakapan milik akun utama).
+    const acc = mainAcc || await this.accountForVisitor(visitorId);
+    if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
+    const token = await this.pool.tokenFor(acc);
+    return this.pipe(req, res, targetBase, token, rawBody, params, path, { 'x-mm-account': acc.id });
+  }
+
+  // Konteks percakapan utama (dipakai untuk menyambung turn berikutnya).
+  async mainContext(mainSid, mainAcc) {
+    if (!mainAcc) return '';
+    try {
+      const token = await this.pool.tokenFor(mainAcc);
+      const res = await this.cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(mainSid) + '/message', query: { limit: 50 }, token });
+      const msgs = res.messages || (res.data && res.data.messages) || [];
+      const lines = [];
+      for (const m of msgs) {
+        if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+        const t = typeof m.msg_content === 'string' ? m.msg_content.trim() : '';
+        if (t) lines.push(m.role + ': ' + t);
+      }
+      return lines.slice(-24).join('\n').slice(-6000);
+    } catch { return ''; }
   }
 
   // ---------- API akun: identitas diteruskan apa adanya ----------
@@ -394,32 +369,7 @@ export class WebProxy {
     if (up.status === 404) {
       up = await this.fetchUpstream(APP + path + (query ? '?' + query : ''), { method: req.method, headers, body: rawBody || undefined });
     }
-    let buf = Buffer.from(await up.arrayBuffer());
-
-    // Kredit yang ditampilkan harus milik PAYER (pool). Kalau akun utama, app
-    // memblokir kirim dengan "Fewer than 1,000 Credits remain".
-    if (/get_membership_info/.test(path) && up.status === 200) {
-      try {
-        const j = JSON.parse(buf.toString('utf8'));
-        const acc = visitorId ? await this.accountForVisitor(visitorId) : null;
-        let credit = acc && acc.credit != null ? Number(acc.credit) : 0;
-        if (acc && (!credit || Date.now() - Number(acc.creditAt || 0) > 60000)) {
-          try { const c = await this.pool.creditFor(acc); credit = c.remaining; } catch { /* pakai cache */ }
-        }
-        if (credit > 0) {
-          const s2 = credit.toFixed(3);
-          j.total_remains_credit = credit;
-          j.opcredit_balance = credit;
-          j.op_credit_summary = Object.assign({}, j.op_credit_summary || {}, {
-            total_remaining_amount: s2, free_remaining_amount: s2,
-          });
-          buf = Buffer.from(JSON.stringify(j), 'utf8');
-        }
-      } catch (e) {
-        this.log('patch kredit gagal: ' + String(e.message || e).slice(0, 100));
-      }
-    }
-
+    const buf = Buffer.from(await up.arrayBuffer());
     const out = buf2Headers(up.headers);
     delete out['content-encoding'];
     delete out['content-length'];
@@ -450,8 +400,6 @@ export class WebProxy {
   }
 
   // ---------- sesi injected (akun utama) ----------
-  // Sesi JWT akun utama di-cache: satu akun, jadi tidak perlu login ulang
-  // untuk tiap pengunjung. Di-refresh saja kalau mau kedaluwarsa.
   async mainSession() {
     const now = Date.now();
     if (this._mainSession && this._mainSession.exp > now + 3600000) return this._mainSession;
@@ -461,11 +409,8 @@ export class WebProxy {
     try {
       const payload = JSON.parse(Buffer.from(String(r.token).split('.')[1], 'base64url').toString('utf8'));
       if (payload && payload.exp) exp = Number(payload.exp) * 1000;
-    } catch { /* pakai default */ }
-    this._mainSession = {
-      token: r.token, userDetail: r.userDetail, uuid: r.uuid, deviceId: r.deviceId,
-      userInfo: r.userInfo, exp,
-    };
+    } catch { /* default */ }
+    this._mainSession = { token: r.token, userDetail: r.userDetail, uuid: r.uuid, deviceId: r.deviceId, userInfo: r.userInfo, exp };
     this.log('sesi akun utama diperbarui (exp ' + new Date(exp).toISOString() + ')');
     return this._mainSession;
   }
@@ -476,9 +421,8 @@ export class WebProxy {
       return res.end(JSON.stringify({ error: 'auto-login tidak dikonfigurasi' }));
     }
     let r;
-    try {
-      r = await this.mainSession();
-    } catch (e) {
+    try { r = await this.mainSession(); }
+    catch (e) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: String((e && e.message) || e).slice(0, 160) }));
     }
