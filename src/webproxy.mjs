@@ -338,7 +338,9 @@ export class WebProxy {
       // Transkrip disimpan relay (sesi scratch di pool sudah dihapus).
       const tr = this.vault.getTranscript(mainSid);
       if (tr && tr.length) {
-        const payload = { messages: tr, base_resp: { status_code: 0, status_msg: 'success' } };
+        // Bentuk respons sama dengan vendor (next_cursor/has_more) supaya
+        // app bisa paginasi transkrip dengan benar.
+        const payload = { messages: tr, next_cursor: '', last_msg_id: '', has_more: false, base_resp: { status_code: 0, status_msg: 'success' } };
         const out = { ...payload, messages: tr.map((m) => ({
           msg_id: 'm' + m.timestamp,
           role: m.role,
