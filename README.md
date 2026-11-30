@@ -173,13 +173,46 @@ Kalau tidak, jawaban tetap benar tapi seluruh teks muncul sekaligus di akhir tur
 ## Model akun: utama = identitas, pool = payer
 
 ```
-akun utama (MM_MAIN_EMAIL, baris pertama file kredensial)
+akun utama (user yang menentukannya sendiri)
   -> identitas: login app, localStorage._token, user_detail_agent
   -> kredit BEKU: tidak diklaim check-in, tidak di-refresh, tidak jadi payer
 
-239 akun lain (pool)
+akun lain (pool)
   -> payer: create session, kirim pesan, komputasi
   -> check-in harian 400 kredit/akun, refresh proaktif ambang 2 jam
+```
+
+### Menentukan akun utama (user yang menentukan)
+
+| Sumber | Env | Contoh | Catatan |
+|---|---|---|---|
+| 1 | `MM_MAIN_EMAIL` + `MM_MAIN_PASSWORD` | akun di luar file kredensial | dipakai kalau keduanya diisi |
+| 2 | `MM_MAIN_EMAIL` saja | password diambil dari file kredensial | gagal kalau emailnya tidak ada di file |
+| 3 | `MM_MAIN_CRED_LINE=N` | baris ke-N file kredensial | **bisa menunjuk akun di luar pool** |
+| 4 | (default) | baris pertama file kredensial | perilaku lama |
+
+File kredensial di container = **1901 baris**, pool = **240 baris pertama**.
+Jadi `MM_MAIN_CRED_LINE=241` memakai akun yang sama sekali tidak dipakai sebagai payer.
+
+```bash
+# lihat kandidat (baris > 240 = di luar pool)
+python scripts/set_main_account.py --line 241 --apply   # ganti akun utama
+python scripts/nf_build_relay.py                       # deploy ulang (wajib)
+```
+
+### Pagar agar kredit akun utama tidak pernah turun
+
+| Aturan | Implementasi |
+|---|---|
+| Akun utama tak jadi payer | `Pool.excluded` -> skip di `pickAccount`, `claimAll`, `refreshAll`, `primary`, `claimDaily` |
+| Turn API tak pakai akun utama | `turn.accountForSession` -> pin ke akun utama langsung diabaikan |
+| Operasi yang menjalankan model dialihkan ke payer | `webproxy` -> POST `/cron`, `…/message` |
+| Tulisan pakai akun utama dicatat | `webproxy` -> log `PERHATIAN: operasi tulis memakai akun utama` |
+| Pantau kredit akun utama | `GET /health` -> `main.credit` (segera disegarkan) |
+
+```bash
+node scripts/credit_report.mjs /data/vault.enc main   # rincian kuota akun utama
+node scripts/main_sessions.mjs /data/vault.enc         # sesi vendor yang dibuat di luar relay
 ```
 
 | Aturan | Implementasi |
