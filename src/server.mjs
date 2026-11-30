@@ -328,6 +328,10 @@ const server = http.createServer(async (req, res) => {
 
 // --- Scheduler: refresh token + check-in harian (single refresher) ---
 const REFRESH_EVERY_MS = Number(process.env.MM_REFRESH_EVERY_MS || 3 * 60 * 60 * 1000);
+// MM_REFRESH=0 -> instance ini TIDAK me-refresh (dipakai laptop saat serah terima ke cloud).
+const REFRESH_ENABLED = process.env.MM_REFRESH !== '0';
+// MM_STATE_PUSH=0 -> instance ini tidak mendorong state ke repo.
+const STATE_PUSH_ENABLED = process.env.MM_STATE_PUSH !== '0';
 const CHECKIN_EVERY_MS = Number(process.env.MM_CHECKIN_EVERY_MS || 30 * 60 * 1000);
 const AUTO_SEED_LIMIT = Number(process.env.MM_AUTO_SEED_LIMIT || 0);
 
@@ -347,13 +351,14 @@ async function autoSeed() {
 }
 
 async function refreshTick() {
+  if (!REFRESH_ENABLED) { log('refresh: dimatikan (MM_REFRESH=0)'); return; }
   try {
     const st = await pool.refreshAll({ thresholdHours: 2, workers: 4 });
     if (st && st.skipped) log('refresh dilewati: ' + st.reason);
     else log('refresh: ' + JSON.stringify(st));
     // Refresh token baru HARUS disimpan durabel, kalau tidak token lama jadi
     //Hangus (single-use) dan akun mati permanen.
-    if (st && !st.skipped && (st.ok || st.dead)) await stateSync.push();
+    if (STATE_PUSH_ENABLED && st && !st.skipped && (st.ok || st.dead)) await stateSync.push();
   } catch (e) {
     log('refresh error: ' + String(e.message || e).slice(0, 160));
   }

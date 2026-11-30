@@ -20,10 +20,13 @@ if exist "%DIR%data\relay-key.txt" set /p MM_RELAY_KEY=<"%DIR%data\relay-key.txt
 set MM_RELAY_KEYS_FILE=%DIR%data\relay-keys.txt
 
 rem --- mode web asli agent.minimax.io ---
-rem akun utama (identitas) dibaca Node dari baris pertama file kredensial.
 set MM_WEB_MODE=1
 set MM_MAIN_EMAIL=
 set MM_MAIN_PASSWORD=
+
+rem --- laptop hanya cadangan: refresher TUNGGAL milik cloud (MM_REFRESH=0) ---
+set MM_REFRESH=0
+set MM_STATE_PUSH=0
 
 echo start mm-relay %DATE% %TIME%
 "%NODE%" "%DIR%src\server.mjs" >> "%DIR%data\relay.log" 2>> "%DIR%data\relay.err"
