@@ -68,8 +68,25 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
     // onDelta(text): callback per potongan teks agar bisa dialirkan ke pemanggil.
     const o = opts || {};
     const excluded = [];
+    const userText = content;
+    // Sesi dari klien yang sudah dibersihkan (sesi scratch dihapus dari pool):
+    // lanjutkan dari transkrip vault, bukan dari sesi vendor yang sudah hilang.
+    const alias = sessionId ? vault.sessions[sessionId] : null;
+    const tr0 = sessionId ? (vault.getTranscript(sessionId) || []) : [];
+    const needsResume = !!sessionId && (!!(alias && alias.cleaned) || (!alias && tr0.length > 0));
+    let preamble = '';
+    let preambleUsed = false;
+    if (needsResume) {
+      const lines = tr0
+        .filter((m) => m && typeof m.msg_content === 'string' && m.msg_content.trim())
+        .map((m) => m.role + ': ' + m.msg_content.trim());
+      if (lines.length) {
+        preamble = ['# LANJUTAN PERCAKAPAN (transkrip disimpan di relay)', lines.slice(-24).join('\n').slice(-6000), '# PESAN LANJUTAN PENGGUNA'].join('\n\n');
+      }
+    }
     let acc = await accountForSession(sessionId);
-    let sid = sessionId || '';
+    let sid = needsResume ? '' : (sessionId || '');
+    let handle = sessionId || '';
     let lastError = null;
 
     for (let attempt = 0; attempt <= maxFailover; attempt++) {
@@ -96,12 +113,15 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
       // Sesi baru milik akun ini.
       if (!sid || sid.startsWith('auto:')) {
         sid = await cloud.createSession(agentId, o.title || 'mm-relay', token);
+        if (!handle) handle = sid;
         vault.pinSession(sid, acc.id);
         vault.save();
       }
 
       try {
-        const res = await cloud.streamMessage(sid, content, token, { timeoutMs: o.timeoutMs || 900000 });
+        let payload = content;
+        if (preamble && !preambleUsed) { preambleUsed = true; payload = preamble + '\n\n' + content; }
+        const res = await cloud.streamMessage(sid, payload, token, { timeoutMs: o.timeoutMs || 900000 });
         const onFrame = opts.onDelta ? (o) => {
       if (!o) return;
       if (o.type === 6 && o.agent_message_chunk) {
@@ -122,7 +142,32 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
         const trigger = parsed.err || detectCreditError(parsed.text);
         if (!trigger) {
           pool.creditFor(acc).catch(() => {});
-          return { sessionId: sid, text: parsed.text, accountId: acc.id, migrated: excluded.length > 0, previousSessionId: excluded.length ? sid : null, frames: parsed.frames };
+          // Transkrip disimpan di vault (kunci = handle yang dilihat klien).
+          try {
+            const prev = vault.getTranscript(handle) || [];
+            const merged = prev.slice();
+            const um = { role: 'user', msg_content: userText, msg_type: 1, timestamp: Date.now() };
+            if (!merged.length || merged[merged.length - 1].role !== 'user') merged.push(um);
+            const am = { role: 'assistant', msg_content: parsed.text || '', msg_type: 1, timestamp: Date.now() };
+            const lastM = merged[merged.length - 1];
+            if (lastM && lastM.role === 'assistant') lastM.msg_content = am.msg_content;
+            else merged.push(am);
+            vault.setTranscript(handle, merged);
+          } catch (e) {
+            log('gagal simpan transkrip API: ' + String((e && e.message) || e).slice(0, 120));
+          }
+          // Hapus sesi scratch: akun POOL harus 0 sesi, percakapan milik utama.
+          try {
+            await cloud.call({ method: 'DELETE', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(sid), token });
+            log('sesi scratch API dihapus dari pool: ' + sid);
+          } catch (e) {
+            log('gagal hapus sesi scratch API: ' + String((e && e.message) || e).slice(0, 120));
+          }
+          if (vault.sessions[sid]) delete vault.sessions[sid];
+          // Alias ditandai 'cleaned' -> turn berikutnya lanjut dari transkrip vault.
+          vault.data.sessions[handle] = { accountId: acc.id, poolSession: sid, cleaned: true, at: Date.now() };
+          vault.save();
+          return { sessionId: handle, text: parsed.text, accountId: acc.id, migrated: excluded.length > 0, previousSessionId: excluded.length ? sid : null, frames: parsed.frames };
         }
         lastError = trigger;
         // Akun ini tidak bisa dipakai lagi untuk sesi ini.
