@@ -299,9 +299,9 @@ export class WebProxy {
       // karena turn dieksekusi di sesi scratch (akun pool).
       try {
         if (mainAcc) {
-          const t = String(userText || '').trim().replace(/\s+/g, ' ').slice(0, 60);
-          if (t) {
-            await self.cloud.call({ method: 'PATCH', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(mainSid), body: { title: t }, token: await self.pool.tokenFor(mainAcc) });
+          const t2 = String(userText || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+          if (t2) {
+            await self.cloud.call({ method: 'PATCH', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(mainSid), body: { title: t2 }, token: await self.pool.tokenFor(mainAcc) });
           }
         }
       } catch (e) {
@@ -347,8 +347,8 @@ export class WebProxy {
     if (/\/minimax-cloud\/api\/v1\/(credit|signin)/.test(path)) {
       const payer = await this.accountForVisitor(visitorId);
       if (payer) {
-        const token = await this.pool.tokenFor(payer);
-        return this.pipe(req, res, targetBase, token, rawBody, params, path, { 'x-mm-account': payer.id });
+        const tkn = await this.pool.tokenFor(payer);
+        return this.pipe(req, res, targetBase, tkn, rawBody, params, path, { 'x-mm-account': payer.id });
       }
     }
     const acc = mainAcc || await this.accountForVisitor(visitorId);
@@ -439,3 +439,16 @@ export class WebProxy {
 
   async handleSession({ req, res }) {
     if (!this.mainAccount) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'auto-login tidak dikonfigurasi' }));
+    }
+    let r;
+    try { r = await this.mainSession(); }
+    catch (e) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: String((e && e.message) || e).slice(0, 160) }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ token: r.token, userDetail: r.userDetail, uuid: r.uuid, deviceId: r.deviceId, userInfo: r.userInfo }));
+  }
+}
