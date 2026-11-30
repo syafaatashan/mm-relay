@@ -59,7 +59,12 @@ export class WebProxy {
     return '';
   }
 
+  // Kunci pengunjung = identitas akun utama (konstan), bukan cookie acak.
+  // Dengan begitu riwayat & peminatan payer konsisten di semua browser/device,
+  // dan cookie acak tidak lagi强大 lintas device.
   visitorId(req, res) {
+    const key = this.mainAccount ? 'main:' + String(this.mainAccount.email).toLowerCase() : null;
+    if (key) return key;
     let id = this.cookieValue(req, 'mm_visitor');
     if (!id) {
       id = 'v' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
@@ -72,16 +77,19 @@ export class WebProxy {
     // durable dulu (vault), baru memori
     const mem = this.visitors.get(visitorId);
     const dur = this.vault.ownerOfVisitor ? this.vault.ownerOfVisitor(visitorId) : null;
+    const minCredit = Number(process.env.MM_WEB_MIN_CREDIT || 1500);
     for (const id of [mem, dur]) {
       if (!id) continue;
       const acc = this.pool.byId(id);
-      if (acc && acc.status !== 'dead') {
-        this.visitors.set(visitorId, id);
-        return acc;
-      }
+      if (!acc || acc.status === 'dead') continue;
+      // Kalau kredit akun ini sudah menipis -> pindah ke akun lain sebagai payer.
+      // Riwayat lama tetap terlihat karena respons sesi digabung.
+      const c = acc.credit;
+      if (c != null && Number(c) < minCredit && acc.creditAt) continue;
+      this.visitors.set(visitorId, id);
+      return acc;
     }
     // Web app menolak kirim kalau kredit < 1000, jadi pilih akun bermodal cukup.
-    const minCredit = Number(process.env.MM_WEB_MIN_CREDIT || 1500);
     let acc = await this.pool.pickAccount({ requireCredit: true, minCredit });
     if (!acc) acc = await this.pool.pickAccount({ requireCredit: true });
     if (!acc) return null;
