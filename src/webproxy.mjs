@@ -301,7 +301,10 @@ export class WebProxy {
       // Beri judul sesi utama dari pesan pengguna. Auto-title vendor tidak jalan
       // karena turn dieksekusi di sesi scratch (akun pool).
       try {
-        if (mainAcc) {
+        // Judul hanya ditulis pada turn pertama, bukan tiap pesan.
+        const trv = self.vault.getTranscript(mainSid) || [];
+        const userTurns = trv.filter((m) => m && m.role === 'user').length;
+        if (mainAcc && userTurns <= 1) {
           const t2 = String(userText || '').trim().replace(/\s+/g, ' ').slice(0, 60);
           if (t2) {
             await self.cloud.call({ method: 'PATCH', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(mainSid), body: { title: t2 }, token: await self.pool.tokenFor(mainAcc) });
@@ -317,6 +320,13 @@ export class WebProxy {
       } catch (e) {
         self.log('gagal hapus sesi scratch: ' + String((e && e.message) || e).slice(0, 120));
       }
+      // Lepas alias sesi scratch (sudah dihapus) -> turn berikutnya memakai
+      // sesi scratch BARU; konteks diambil dari transkrip vault.
+      try {
+        const owner = mainAcc ? mainAcc.id : (self.vault.data.sessions[mainSid] || {}).accountId;
+        self.vault.data.sessions[mainSid] = { accountId: owner, at: Date.now() };
+        self.vault.save();
+      } catch (e) { /* abaikan */ }
       return;
     }
 
@@ -392,6 +402,18 @@ export class WebProxy {
 
   // Konteks percakapan utama (dipakai untuk menyambung turn berikutnya).
   async mainContext(mainSid, mainAcc) {
+    // 1) Transkrip di vault = isi percakapan sebenarnya. Sesi utama di vendor
+    //    tidak punya pesan (turnnya jalan di sesi scratch yang dihapus),
+    //    jadi sumber konteks yang benar adalah vault.
+    const tr = this.vault.getTranscript(mainSid) || [];
+    const tlines = [];
+    for (const m of tr) {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+      const t = typeof m.msg_content === 'string' ? m.msg_content.trim() : '';
+      if (t) tlines.push(m.role + ': ' + t);
+    }
+    if (tlines.length) return tlines.slice(-24).join('\n').slice(-6000);
+    // 2) Fallback: baca dari sesi utama di vendor.
     if (!mainAcc) return '';
     try {
       const token = await this.pool.tokenFor(mainAcc);
