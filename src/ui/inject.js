@@ -129,20 +129,28 @@
     return true;
   }
 
-  async function ensureSession() {
+  async function ensureSession(attempt = 0) {
     // Sudah ada token? Pastikan masih dipakai, jangan menimpa.
     const existing = localStorage.getItem(K.token);
     if (existing && existing.length > 40) return;
     let res;
     try {
       res = await fetch('/__mm/session', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-    } catch { return; }
-    if (!res.ok) return;
-    let s;
-    try { s = await res.json(); } catch { return; }
-    if (applySession(s)) {
-      // muat ulang supaya app boot dengan sesi baru
-      setTimeout(() => location.reload(), 120);
+    } catch { res = null; }
+    if (res && res.ok) {
+      let s;
+      try { s = await res.json(); } catch { s = null; }
+      if (s && applySession(s)) {
+        setTimeout(() => location.reload(), 120);
+        return;
+      }
+    }
+    // Relay mungkin sedang restart (502/timeout). Coba lagi, jangan biarkan
+    // aplikasi tertahan logout.
+    if (attempt < 6) {
+      setTimeout(() => ensureSession(attempt + 1), 2500);
+    } else {
+      console.warn('[mm-relay] gagal mengambil sesi dari relay');
     }
   }
 
@@ -153,6 +161,11 @@
   if (!localStorage.getItem(K.token) || (Date.now() - injectedAt) > MAX_AGE) {
     ensureSession();
   }
+  // Penjaga: kalau app logout sendiri (mis. relay sempat restart), pulihkan
+  // sesi tanpa perlu reload manual oleh pengguna.
+  setInterval(() => {
+    if (!localStorage.getItem(K.token)) ensureSession();
+  }, 15000);
 
   // Peringatan kecil di console (berguna saat debug).
   console.info('[mm-relay] aktif - API dibayar pool akun. Mode:', localStorage.getItem(K.token) ? 'sesi aktif' : 'menunggu sesi');
