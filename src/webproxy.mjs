@@ -50,6 +50,7 @@ export class WebProxy {
     this.log = opts.log || (() => {});
     this.webLogin = opts.webLogin;
     this.injectScript = opts.injectScript || '';
+    this.onStateChange = opts.onStateChange || null; // dipanggil saat vault berubah
     this.mainAccount = opts.mainAccount || null;   // {email, password} identitas
     this.mainEmail = opts.mainEmail || (this.mainAccount ? String(this.mainAccount.email || '').toLowerCase() : '');
     this.visitors = new Map();
@@ -295,6 +296,7 @@ export class WebProxy {
           else merged.push(m);
         }
         self.vault.setTranscript(mainSid, merged);
+        if (self.onStateChange) { try { self.onStateChange(); } catch { /* abaikan */ } }
       } catch (e) {
         self.log('gagal simpan transkrip: ' + String((e && e.message) || e).slice(0, 120));
       }

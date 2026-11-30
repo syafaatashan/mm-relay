@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { encryptJson, decryptJson } from './vault.mjs';
+import { encryptJson, decryptJson, vaultUpdatedAt } from './vault.mjs';
 
 function sh(cmd, args, opts = {}) {
   return execFileSync(cmd, args, Object.assign({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }, opts));
@@ -57,7 +57,20 @@ export class StateSync {
       }
       const vaultSrc = path.join(this.stateDir, 'vault.enc');
       const credSrc = path.join(this.stateDir, 'creds.enc');
-      if (fs.existsSync(vaultSrc)) fs.copyFileSync(vaultSrc, this.vaultFile);
+      if (fs.existsSync(vaultSrc)) {
+        // Vault lokal yang lebih baru (mis. transkrip percakapan baru) tidak
+        // boleh ditimpa vault lama dari repo.
+        const repoBlob = fs.readFileSync(vaultSrc, 'utf8');
+        let keepLocal = false;
+        try {
+          const localBlob = fs.existsSync(this.vaultFile) ? fs.readFileSync(this.vaultFile, 'utf8') : '';
+          const localAt = vaultUpdatedAt(localBlob, this.passphrase);
+          const repoAt = vaultUpdatedAt(repoBlob, this.passphrase);
+          keepLocal = localAt > 0 && localAt >= repoAt;
+          if (keepLocal) this.log('state-sync: vault lokal lebih baru, tidak ditimpa');
+        } catch { keepLocal = false; }
+        if (!keepLocal) fs.writeFileSync(this.vaultFile, repoBlob);
+      }
       if (fs.existsSync(credSrc)) {
         const dec = decryptJson(fs.readFileSync(credSrc, 'utf8'), this.passphrase);
         fs.writeFileSync(this.credsFile, String(dec.creds || ''), 'utf8');

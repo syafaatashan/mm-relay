@@ -21,6 +21,14 @@ export function encryptJson(obj, passphrase) {
   return [MAGIC, salt.toString('base64'), iv.toString('base64'), tag.toString('base64'), data.toString('base64')].join('.');
 }
 
+// Waktu vault terakhir ditulis (untuk membandingkan lokal vs repo).
+export function vaultUpdatedAt(blob, passphrase) {
+  try {
+    const parsed = decryptJson(String(blob || ''), passphrase);
+    return Number((parsed && parsed.updatedAt) || 0);
+  } catch { return 0; }
+}
+
 export function decryptJson(blob, passphrase) {
   const parts = String(blob).split('.');
   if (parts.length !== 5 || parts[0] !== MAGIC) throw new Error('format vault salah');

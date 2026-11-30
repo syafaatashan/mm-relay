@@ -20,8 +20,9 @@ export function detectCreditError(text) {
   return e;
 }
 
-export function createTurnRunner({ pool, cloud, vault, log }) {
+export function createTurnRunner({ pool, cloud, vault, log, onStateChange }) {
   const maxFailover = Number(process.env.MM_MAX_FAILOVER || 3);
+  const onChange = typeof onStateChange === 'function' ? onStateChange : null;
 
   // Ringkasan histori untuk failover:isi ulang agar percakapan tetap nyambung.
   async function buildBrief(sessionId, acc) {
@@ -154,6 +155,7 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
             if (lastM && lastM.role === 'assistant') lastM.msg_content = am.msg_content;
             else merged.push(am);
             vault.setTranscript(handle, merged);
+            if (onChange) { try { onChange(); } catch { /* abaikan */ } }
           } catch (e) {
             log('gagal simpan transkrip API: ' + String((e && e.message) || e).slice(0, 120));
           }

@@ -132,7 +132,7 @@ const pool = new Pool({
   excludeEmails: (MAIN ? [MAIN.email] : []).concat(
     String(process.env.MM_EXCLUDE_EMAILS || '').split(',').map((s) => s.trim()).filter(Boolean)),
 });
-const turn = createTurnRunner({ pool, cloud, vault, log });
+const turn = createTurnRunner({ pool, cloud, vault, log, onStateChange: schedulePush });
 const stateSync = new StateSync({
   dataDir: process.env.MM_DATA_DIR || path.dirname(VAULT_FILE),
   vaultFile: VAULT_FILE,
@@ -140,11 +140,26 @@ const stateSync = new StateSync({
   passphrase: (() => { try { return resolvePassphrase(); } catch { return ''; } })(),
   log,
 });
+// Dorong vault ke repo privat setelah perubahan penting (mis. transkrip
+// percakapan). Tanpa ini, restart container menarik vault lama dari repo
+// sehingga isi percakapan hilang.
+let pushTimer = null;
+function schedulePush() {
+  if (String(process.env.MM_STATE_PUSH || '1') === '0') return;
+  if (pushTimer) return;
+  pushTimer = setTimeout(() => {
+    pushTimer = null;
+    Promise.resolve(stateSync.push()).then((ok) => { if (ok) log('state: vault didorong ke repo'); }).catch(() => {});
+  }, 12000);
+  if (pushTimer.unref) pushTimer.unref();
+}
+
 const webProxy = new WebProxy({
   cloud, pool, vault, log,
   webLogin,
   injectScript: INJECT_JS,
   mainAccount: MAIN,
+  onStateChange: schedulePush,
 });
 log('mode web asli agent.minimax.io: ' + (WEB_MODE ? 'AKTIF' : 'nonaktif') + (MAIN_EMAIL ? ' | auto-login: ' + MAIN_EMAIL.replace(/^(.{2}).*(@.*)$/, '$1***$2') : ' | auto-login: belum diatur'));
 
