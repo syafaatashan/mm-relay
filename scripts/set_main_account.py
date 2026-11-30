@@ -15,6 +15,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--line', type=int, default=0)
 ap.add_argument('--email', default='')
 ap.add_argument('--password', default='')
+ap.add_argument('--exclude', default='', help='email tambahan yang dikeluarkan dari pool payer (pisahkan koma)')
 ap.add_argument('--apply', action='store_true')
 args = ap.parse_args()
 
@@ -38,6 +39,8 @@ print('env sebelum:', json.dumps({k: ('<secret>' if 'PASS' in k or 'TOKEN' in k 
 env.pop('MM_MAIN_EMAIL', None)
 env.pop('MM_MAIN_PASSWORD', None)
 env.pop('MM_MAIN_CRED_LINE', None)
+if args.exclude:
+    env['MM_EXCLUDE_EMAILS'] = args.exclude
 if args.line:
     env['MM_MAIN_CRED_LINE'] = str(args.line)
 if args.email:

@@ -127,7 +127,10 @@ const cloud = new MiniMaxCloud({ base: process.env.MM_CLOUD_BASE || 'https://age
 // (tidak diklaim check-in, tidak di-refresh, tidak dipakai menanggung biaya).
 const pool = new Pool({
   vault, cloud, log, timezone: TZ, lockFile: LOCK_FILE, credFile: CRED_FILE,
-  excludeEmails: MAIN ? [MAIN.email] : [],
+  // Akun utama + akun yang dikecualikan tambahan (mis. akun utama lama):
+  // tidak jadi payer, tidak diklaim check-in, kreditnya beku.
+  excludeEmails: (MAIN ? [MAIN.email] : []).concat(
+    String(process.env.MM_EXCLUDE_EMAILS || '').split(',').map((s) => s.trim()).filter(Boolean)),
 });
 const turn = createTurnRunner({ pool, cloud, vault, log });
 const stateSync = new StateSync({
