@@ -522,6 +522,19 @@ export class WebProxy {
     res.end(buf);
   }
 
+  // Script inject disaji per-request: placeholder identitas diganti
+  // realUserID akun utama, supaya browser bisa mendeteksi sesi basi
+  // ketika akun utama diganti.
+  async injectScriptWithIdentity() {
+    let id = '';
+    try {
+      const s = await this.mainSession();
+      id = String((s.userDetail && (s.userDetail.realUserID || s.userDetail.userID)) || '');
+    } catch { /* abaikan */ }
+    if (!id) return this.injectScript;
+    return this.injectScript.replace('window.__MM_IDENTITY = null;', 'window.__MM_IDENTITY = ' + JSON.stringify(id) + ';');
+  }
+
   // ---------- sesi injected (akun utama) ----------
   async mainSession() {
     const now = Date.now();
