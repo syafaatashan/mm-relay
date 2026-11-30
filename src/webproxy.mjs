@@ -375,9 +375,24 @@ export class WebProxy {
         return this.pipe(req, res, targetBase, tkn, rawBody, params, path, { 'x-mm-account': payer.id });
       }
     }
+    // Operasi yang MENJALANKAN model (bukan sekadar baca) memakai kredit.
+    // Semua operasi seperti itu dialihkan ke akun PAYER; kalau tidak,
+    // kredit akun utama ikut turun.
+    if (method !== 'GET' && (/\/cron$/.test(path) || /\/message\/?$/.test(path) || /\/message\//.test(path))) {
+      const payer = await this.accountForVisitor(visitorId);
+      if (payer) {
+        const tkn2 = await this.pool.tokenFor(payer);
+        this.log('operasi kredit dialihkan ke payer ' + payer.id + ': ' + method + ' ' + path);
+        return this.pipe(req, res, targetBase, tkn2, rawBody, params, path, { 'x-mm-account': payer.id });
+      }
+    }
     const acc = mainAcc || await this.accountForVisitor(visitorId);
     if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
     const token = await this.pool.tokenFor(acc);
+    // Visibility: catat setiap operasi tulis yang memakai akun utama.
+    if (method !== 'GET' && mainAcc && acc.id === mainAcc.id) {
+      this.log('PERHATIAN: operasi tulis memakai akun utama: ' + method + ' ' + path);
+    }
     return this.pipe(req, res, targetBase, token, rawBody, params, path, { 'x-mm-account': acc.id });
   }
 

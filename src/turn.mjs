@@ -57,7 +57,8 @@ export function createTurnRunner({ pool, cloud, vault, log }) {
   // Akun untuk sesi ini: pakai yang sudah dipin; kalau belum, pilih yang punya kredit.
   async function accountForSession(sessionId) {
     const pinned = pinFor(sessionId);
-    if (pinned && pinned.status !== 'dead') return pinned;
+    // Akun utama (excluded) TIDAK boleh jadi payer: kreditnya harus beku.
+    if (pinned && pinned.status !== 'dead' && !(pool.isExcluded && pool.isExcluded(pinned))) return pinned;
     const acc = await pool.pickAccount({ requireCredit: true });
     if (!acc) throw new Error('tidak ada akun pool yang punya kredit');
     if (sessionId) { vault.pinSession(sessionId, acc.id); vault.save(); }

@@ -39,33 +39,54 @@ const CRED_FILE = process.env.MM_CRED_FILE || '';
 const IDLE_MS = Number(process.env.MM_IDLE_MS || 900000);
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui');
 const WEB_MODE = process.env.MM_WEB_MODE !== '0';          // 1 = pakai web asli agent.minimax.io
-// Akun utama = identitas. Kalau env tidak diisi, ambil baris pertama
-// non-komentar dari file kredensial (akun utama), sisanya = pool payer.
+// Akun utama = identitas (login app + pemilik percakapan). Sumber, urut prioritas:
+//   1) MM_MAIN_EMAIL + MM_MAIN_PASSWORD  -> akun dari luar file kredensial
+//   2) MM_MAIN_EMAIL (password dari file kredensial)
+//   3) MM_MAIN_CRED_LINE=N               -> baris ke-N file kredensial (DI LUAR pool payer)
+//   4) baris pertama file kredensial     -> default lama
+const EMAIL_RE = /^[^\s|@]+@[^\s|@]+\.[^\s|@]+$/;
+function credLines() {
+  const file = process.env.MM_CRED_FILE || '';
+  if (!file) return [];
+  try {
+    return fs.readFileSync(file, 'utf8')
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      .filter((line) => !line.startsWith('#'))
+      .map((line) => {
+        const i = line.indexOf('|');
+        if (i <= 0) return null;
+        const email = line.slice(0, i).trim();
+        const password = line.slice(i + 1).trim();
+        return (EMAIL_RE.test(email) && password) ? { email, password } : null;
+      })
+      .filter(Boolean);
+  } catch { return []; }
+}
 function resolveMainAccount() {
   const email = (process.env.MM_MAIN_EMAIL || '').trim();
   const password = (process.env.MM_MAIN_PASSWORD || '').trim();
-  if (email && password) return { email, password };
-  const file = process.env.MM_CRED_FILE || '';
-  if (!file) return null;
-  try {
-    const lines = fs.readFileSync(file, 'utf8')
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const EMAIL_RE = /^[^\s|@]+@[^\s|@]+\.[^\s|@]+$/;
-    for (const line of lines) {
-      if (line.startsWith('#')) continue;
-      const i = line.indexOf('|');
-      if (i <= 0) continue;
-      const email = line.slice(0, i).trim();
-      const password = line.slice(i + 1).trim();
-      if (!EMAIL_RE.test(email) || !password) continue;
-      return { email, password };
-    }
-  } catch { /* tidak ada file */ }
+  const lines = credLines();
+  if (email && password) return { email, password, source: 'env' };
+  if (email) {
+    const hit = lines.find((l) => l.email.toLowerCase() === email.toLowerCase());
+    return hit ? { email: hit.email, password: hit.password, source: 'cred-file' } : null;
+  }
+  const lineNo = Number(process.env.MM_MAIN_CRED_LINE || 0);
+  if (lineNo > 0 && lines[lineNo - 1]) {
+    const l = lines[lineNo - 1];
+    return { email: l.email, password: l.password, source: 'cred-line-' + lineNo };
+  }
+  if (lines[0]) return { email: lines[0].email, password: lines[0].password, source: 'cred-first' };
   return null;
+}
+function maskEmail(e) {
+  const s = String(e || '');
+  return s ? s.replace(/^(.{2}).*(@.*)$/, '$1***$2') : '';
 }
 const MAIN = resolveMainAccount();
 const MAIN_EMAIL = MAIN ? MAIN.email : '';
+const MAIN_SOURCE = MAIN ? MAIN.source : '';
 const MAIN_PASSWORD = MAIN ? MAIN.password : '';
 const INJECT_JS = (() => { try { return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'inject.js'), 'utf8'); } catch { return ''; } })();
 const UI_FILES = {
@@ -201,7 +222,22 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (p === '/health') {
-      return json(res, 200, { ok: true, uptimeSec: Math.round(process.uptime()), pool: pool.status(), sessions: Object.keys(vault.sessions).length, time: new Date().toISOString() });
+      const mAcc = webProxy.mainPoolAccount ? webProxy.mainPoolAccount() : null;
+      // Segarkan kredit akun utama di background (GET, tidak memakai kredit).
+      if (mAcc && (!mAcc.creditAt || Date.now() - Number(mAcc.creditAt) > 60000)) {
+        pool.creditFor(mAcc).catch(() => {});
+      }
+      return json(res, 200, {
+        ok: true, uptimeSec: Math.round(process.uptime()), pool: pool.status(),
+        sessions: Object.keys(vault.sessions).length,
+        main: {
+          email: mAcc ? maskEmail(mAcc.email) : maskEmail(MAIN_EMAIL),
+          source: MAIN_SOURCE,
+          credit: mAcc ? Number(mAcc.credit || 0) : null,
+          creditAt: mAcc ? Number(mAcc.creditAt || 0) : 0,
+        },
+        time: new Date().toISOString(),
+      });
     }
     // --- WEB ASLI agent.minimax.io (mode utama) ---
     if (WEB_MODE && !p.startsWith('/ui/') && !p.startsWith('/ui-app') && p !== '/v1/chat/completions' && p !== '/v1/models' && !p.startsWith('/v1/sessions') && !p.startsWith('/ops/')) {
@@ -417,7 +453,18 @@ async function checkinTick() {
   }
 }
 
+// Akun utama harus login dan ada di vault - boleh dari luar file kredensial pool.
+async function ensureMainAccount() {
+  if (!MAIN) { log('akun utama belum ditentukan (set MM_MAIN_EMAIL atau MM_MAIN_CRED_LINE)'); return; }
+  const acc = pool.byEmail(MAIN.email);
+  if (acc && (acc.accessToken || acc.refreshToken)) return;
+  log('login akun utama: ' + maskEmail(MAIN.email) + ' (sumber ' + MAIN_SOURCE + ')');
+  try { await pool.loginAccount(MAIN.email, MAIN.password); }
+  catch (e) { log('gagal login akun utama: ' + String((e && e.message) || e).slice(0, 120)); }
+}
+
 await autoSeed();
+await ensureMainAccount();
 await refreshTick();
 
 const refreshTimer = setInterval(refreshTick, REFRESH_EVERY_MS);
