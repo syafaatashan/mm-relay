@@ -138,7 +138,7 @@ export class WebProxy {
   }
 
   // Teruskan ke upstream: streaming SSE diteruskan mentah.
-  async pipe(req, res, url, token, rawBody, params, upstreamPath, extraHeaders, onFrame) {
+  async pipe(req, res, url, token, rawBody, params, upstreamPath, extraHeaders, onFrame, on404) {
     const clean = stripIdentity(params);
     if (!clean.get('client')) clean.set('client', 'desktop');
     const query = clean.toString();
@@ -160,6 +160,9 @@ export class WebProxy {
     if (extraHeaders) Object.assign(headers, extraHeaders);
 
     const up = await this.fetchUpstream(full, { method: req.method, headers, body: rawBody || undefined });
+    // 404 untuk sesi yang sudah tidak ada (mis. sesi lama yang sudah dimigrasi):
+    // balas 200 dengan daftar kosong supaya app berhenti mencoba, bukan spam 404.
+    if (up.status === 404 && on404) { return on404(); }
     const ctype = up.headers.get('content-type') || '';
     if (ctype.includes('text/event-stream')) {
       res.writeHead(up.status, {
@@ -338,7 +341,12 @@ export class WebProxy {
       const acc = mainAcc || await this.accountForVisitor(visitorId);
       if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
       const token = await this.pool.tokenFor(acc);
-      return this.pipe(req, res, APP, token, '', params, path, { 'x-mm-account': acc.id });
+      return this.pipe(req, res, APP, token, '', params, path, { 'x-mm-account': acc.id }, null, () => {
+        const empty = { messages: [], base_resp: { status_code: 0, status_msg: 'success' } };
+        const s = JSON.stringify(empty);
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s), 'Cache-Control': 'no-store' });
+        res.end(s);
+      });
     }
 
     // 4) SIAP-SESI & endpoint umum -> akun utama (percakapan milik akun utama).
@@ -431,7 +439,14 @@ export class WebProxy {
     const buf = Buffer.from(await up.arrayBuffer());
     if (ctype.includes('text/html')) {
       let html = buf.toString('utf8');
-      const inject = '<script src="/__mm/inject.js" data-mm-relay="1"></script>';
+      const inject = '<script src="/__mm/inject.js" data-mm-relay="1"></script>'
+        + '<meta name="mobile-web-app-capable" content="yes"/>';
+      // Buang preload yang tidak pernah dipakai (pixel marketing, analytics, chunk
+      // yang dimuat app sendiri) -> console browser bersih.
+      html = html.replace(/<link[^>]*rel="preload"[^>]*>/g, (m) => {
+        if (/facebook\.com|googletagmanager\.com/.test(m)) return '';
+        return m.replace('rel="preload"', 'rel="prefetch"');
+      });
       html = html.includes('</head>') ? html.replace('</head>', inject + '</head>') : inject + html;
       const out = buf2Headers(up.headers);
       delete out['content-length'];

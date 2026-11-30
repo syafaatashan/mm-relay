@@ -167,6 +167,6 @@
     if (!localStorage.getItem(K.token)) ensureSession();
   }, 15000);
 
-  // Peringatan kecil di console (berguna saat debug).
-  console.info('[mm-relay] aktif - API dibayar pool akun. Mode:', localStorage.getItem(K.token) ? 'sesi aktif' : 'menunggu sesi');
+  // Info relay sengaja TIDAK dicetak ke console agar console browser bersih.
+  // (Aktifkan bila perlu: localStorage.setItem('mm_relay_debug', '1'))
 })();
