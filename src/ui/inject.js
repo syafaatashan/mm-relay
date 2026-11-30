@@ -100,6 +100,19 @@
     hdr: 'NATIVE_NETWORK_PUBLIC_HEADER',
   };
 
+  // Kalau relay menukar akun utama (identitas), sesi lama di browser harus
+  // dibuang supaya browser mengambil sesi milik akun utama yang baru.
+  try {
+    const marker = String(window.__MM_IDENTITY || '');
+    const stored = String(localStorage.getItem('mm_relay_identity') || '');
+    if (marker && stored && marker !== stored) {
+      localStorage.removeItem(K.token);
+      localStorage.removeItem(K.detail);
+      localStorage.removeItem('mm_relay_session_at');
+    }
+    if (marker) localStorage.setItem('mm_relay_identity', marker);
+  } catch { /* abaikan */ }
+
   function readJson(key, fallback) {
     try { return JSON.parse(localStorage.getItem(key) || '') || fallback; }
     catch { return fallback; }

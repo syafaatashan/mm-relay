@@ -19,7 +19,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { Vault, resolvePassphrase } from './vault.mjs';
 import { MiniMaxCloud, readSse, ERR } from './cloud.mjs';
-import { Pool, DEAD, NO_CREDIT } from './pool.mjs';
+import { Pool, DEAD, NO_CREDIT, accountId } from './pool.mjs';
 import { createTurnRunner } from './turn.mjs';
 import { isNativePath, handleNative } from './proxy.mjs';
 import { WebProxy } from './webproxy.mjs';
@@ -88,7 +88,15 @@ const MAIN = resolveMainAccount();
 const MAIN_EMAIL = MAIN ? MAIN.email : '';
 const MAIN_SOURCE = MAIN ? MAIN.source : '';
 const MAIN_PASSWORD = MAIN ? MAIN.password : '';
-const INJECT_JS = (() => { try { return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'inject.js'), 'utf8'); } catch { return ''; } })();
+// Penanda identitas disisipkan ke script yang di-inject: kalau akun utama
+// diganti, browser lama otomatis mengambil sesi milik akun baru.
+const INJECT_JS = (() => {
+  try {
+    const base = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'inject.js'), 'utf8');
+    const marker = 'window.__MM_IDENTITY=' + JSON.stringify(MAIN ? accountId(MAIN.email) : '') + ';';
+    return base.replace('(() => {', marker + '\n(() => {');
+  } catch { return ''; }
+})();
 const UI_FILES = {
   '/ui-app': ['index.html', 'text/html; charset=utf-8'],
   '/ui-app/': ['index.html', 'text/html; charset=utf-8'],
