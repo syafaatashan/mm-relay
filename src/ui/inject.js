@@ -1,0 +1,155 @@
+// src/ui/inject.js - Disuntikkan ke halaman app agent.minimax.io yang di-proxy.
+//
+// Tugas:
+//  1. Arahkan semua permintaan account.minimax.io / agent.minimax.io ke relay
+//     (origin sama) supaya API ikut ter-proxy dan dibayar pool.
+//  2. Pastikan browser punya sesi login: minta relay sesi siap pakai,
+//     tulis ke localStorage persis seperti app aslinya, lalu muat ulang.
+//  3. Jangan pernah menabrak state app: semua ditulis guarded.
+(() => {
+  'use strict';
+  if (window.__mmRelayLoaded) return;
+  window.__mmRelayLoaded = true;
+
+  const ORIGIN = location.origin;
+  // Host yang wajib lewat relay: app web, API akun, dan host STREAMING
+  // (agent-stream.minimax.io) - kalau bocor ke luar, sesiTerpisah &
+  // 'session ownership denied' muncul karena token ≠ akun pembuat sesi.
+  const REROUTE = [
+    'https://account.minimax.io',
+    'https://agent.minimax.io',
+    'https://agent-stream.minimax.io',
+    'https://api.minimax.io',
+    'http://account.minimax.io',
+    'http://agent.minimax.io',
+    'http://agent-stream.minimax.io',
+  ];
+
+  function reroute(url) {
+    if (typeof url !== 'string') return url;
+    for (const base of REROUTE) {
+      if (url.startsWith(base)) return url.replace(base, '');
+    }
+    return url;
+  }
+
+  // --- 1) patch fetch ---
+  // Catatan penting: apps memanggil fetch(new Request(url, {...})). Kalau kita
+  // construct ulang dengan 'new Request(url, inputRequest)', body stream-nya
+  // butuh duplex:'half' - tanpa itu construct melempar dan request bocor ke
+  // host asli (session ownership denied).
+  function cloneRequest(req, url) {
+    const init = {
+      method: req.method,
+      headers: req.headers,
+      mode: req.mode,
+      credentials: req.credentials,
+      cache: req.cache,
+      referrer: req.referrer,
+      referrerPolicy: req.referrerPolicy,
+      integrity: req.integrity,
+      keepalive: req.keepalive,
+      redirect: req.redirect,
+      signal: req.signal,
+    };
+    if (req.body) { init.body = req.body; init.duplex = 'half'; }
+    return new Request(url, init);
+  }
+
+  const _fetch = window.fetch;
+  if (_fetch) {
+    window.fetch = function (input, init) {
+      try {
+        if (typeof input === 'string') {
+          input = reroute(input);
+        } else if (input instanceof URL) {
+          input = reroute(input.toString());
+        } else if (typeof Request !== 'undefined' && input instanceof Request) {
+          const u = reroute(input.url);
+          if (u !== input.url) input = cloneRequest(input, u);
+        } else if (input && input.url) {
+          const u = reroute(input.url);
+          if (u !== input.url) {
+            const clone = Object.create(Object.getPrototypeOf(input));
+            Object.assign(clone, input);
+            try { clone.url = u; } catch (e) { /* frozen */ }
+            input = clone;
+          }
+        }
+      } catch (e) {
+        console.warn('[mm-relay] gagal rewrite url', e && e.message);
+      }
+      return _fetch.call(this, input, init);
+    };
+  }
+
+  // --- 2) patch XMLHttpRequest (axios memakai XHR di browser) ---
+  const _open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    try { url = reroute(url); } catch { /* biakon */ }
+    return _open.call(this, method, url, ...rest);
+  };
+
+  // --- 3) sesi login ---
+  const K = {
+    token: '_token',
+    uuid: 'UNIQUE_USER_ID',
+    detail: 'user_detail_agent',
+    hw: 'USER_HARD_WARE_INFO',
+    tabDev: 'tab_device_id',
+    hdr: 'NATIVE_NETWORK_PUBLIC_HEADER',
+  };
+
+  function readJson(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key) || '') || fallback; }
+    catch { return fallback; }
+  }
+
+  function applySession(s) {
+    if (!s || !s.token) return false;
+    localStorage.setItem(K.token, s.token);
+    localStorage.setItem(K.uuid, s.uuid || ('relay' + Date.now()));
+    const detail = Object.assign({}, readJson(K.detail, {}), s.userDetail || {});
+    if (!detail.token) detail.token = s.token;
+    localStorage.setItem(K.detail, JSON.stringify(detail));
+    if (!localStorage.getItem(K.hw)) {
+      localStorage.setItem(K.hw, JSON.stringify({
+        device_id: s.deviceId || '0', platform: 'web', browser: 'Chrome',
+      }));
+    }
+    if (!localStorage.getItem(K.hdr)) localStorage.setItem(K.hdr, JSON.stringify({}));
+    try {
+      if (!sessionStorage.getItem(K.tabDev)) {
+        sessionStorage.setItem(K.tabDev, String(1e7 + Math.floor(9e7 * Math.random())));
+      }
+    } catch { /* abaikan */ }
+    // cookie _token supaya LooksLikeLogin di server juga true
+    document.cookie = K.token + '=' + encodeURIComponent(s.token) + '; Path=/; Max-Age=86400; SameSite=Lax';
+    return true;
+  }
+
+  async function ensureSession() {
+    // Sudah ada token? Pastikan masih dipakai, jangan menimpa.
+    const existing = localStorage.getItem(K.token);
+    if (existing && existing.length > 40) return;
+    let res;
+    try {
+      res = await fetch('/__mm/session', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    } catch { return; }
+    if (!res.ok) return;
+    let s;
+    try { s = await res.json(); } catch { return; }
+    if (applySession(s)) {
+      // muat ulang supaya app boot dengan sesi baru
+      setTimeout(() => location.reload(), 120);
+    }
+  }
+
+  // Kalau halaman memuat tanpa sesi, ambil sesi lalu reload.
+  if (!localStorage.getItem(K.token)) {
+    ensureSession();
+  }
+
+  // Peringatan kecil di console (berguna saat debug).
+  console.info('[mm-relay] aktif - API dibayar pool akun. Mode:', localStorage.getItem(K.token) ? 'sesi aktif' : 'menunggu sesi');
+})();

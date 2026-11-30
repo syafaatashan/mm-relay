@@ -1,0 +1,15 @@
+{
+  "name": "mm-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Relay MiniMax Code Cloud - OAuth embedded credentials, tanpa 9router",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "seed": "node scripts/seed.mjs",
+    "test": "node test/relay.test.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {}
+}

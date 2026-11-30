@@ -1,0 +1,181 @@
+# mm-relay
+
+Relay sendiri untuk **MiniMax Code Cloud** (`https://agent.minimax.io/`) dengan pendekatan
+**OAuth token + embedded credentials**. **Tidak memakai 9Router sama sekali.**
+
+Relay ini menggantikan 9router: pool akun, refresher, signing, dan failover semuanya milik relay.
+
+## Status terukur (30-Nov-2026, laptop)
+
+| Uji | Hasil |
+|---|---|
+| Login OAuth device-flow dari `email\|password` | **199/200 akun** (1 akun memang belum set password) |
+| Kecepatan login | ~1,3 detik/akun (6 worker paralel) |
+| Check-in harian | **37/41 diklaim**, 400 kredit/akun, 0 gagal |
+| Kredit riil pool (240 akun) | **1.740.984 kredit**, median 7.377, maks 10.993 |
+| Chat via relay (OpenAI-like) | 2,9 detik, jawaban benar |
+| Chat via domain publik | 3,7 detik, `answer=PUBLIK` |
+| Proxy native (SSE agent) | 200 `text/event-stream`, jawaban benar |
+| Rotasi kredit native | 4 sesi -> **4 akun berbeda** |
+| Test otomatis | **5/5 PASS** |
+| Tunnel | `https://relay.ashan.my.id` (health 200, tanpa key 401) |
+
+## Arsitektur
+
+```
+caller (MCode CLI / bot / tool)
+   |  Authorization: Bearer <MM_RELAY_KEY>
+   v
+mm-relay  (Node 24, zero-dependency)
+   |  1) pilih akun pool yang punya kredit
+   |  2) PIN sessionId -> akun  (wajib; error vendor 1406010061)
+   |  3) sign + forward ke agent.minimax.io
+   |  4) kalau kredit habis -> failover: sesi baru + inject histori
+   v
+agent.minimax.io
+```
+
+- **Pool akun** dari file `email | password`. Tiap akun di-login lewat OAuth device-flow
+  (PKCE, `client_id=mcode-public`) -> access token + refresh token.
+- **Embedded credentials**: kredensial OAuth disimpan di vault terenkripsi
+  (scrypt + aes-256-gcm), bukan di router pihak ketiga.
+- **Satu refresher saja**: refresh token MiniMax *single use*. Dua pihak yang me-refresh
+  akun yang sama = seluruh token family akun itu dibunuh (`invalid_grant`).
+  Relay memakai file lock (PID) supaya hanya satu proses yang me-refresh.
+
+## Dua mode pakai
+
+### 1. Mode OpenAI-like (tool apa pun)
+
+```bash
+curl https://relay.ashan.my.id/v1/chat/completions \
+  -H "Authorization: Bearer $MM_RELAY_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"MiniMax-M3.1-Flash","messages":[{"role":"user","content":"halo"}]}'
+```
+
+Kontinuitas percakapan: kirim `session_id` dari balasan sebelumnya.
+Sesi baru otomatis dibuat & dipin ke akun pool tertentu.
+
+### 2. Mode proxy native (MCode CLI)
+
+```bash
+export MCODE_API_BASE_URL=https://relay.ashan.my.id
+export MCODE_API_KEY="$MM_RELAY_KEY"
+mcode
+```
+
+Relay meneruskan path `/minimax-cloud/api/v1/*` apa adanya (SSE mentah, streaming).
+Header `Authorization` milik caller diabaikan; relay memakai token akun pool.
+
+> `MCODE_API_BASE_URL` **tidak bisa** dipakai saat `MCODE_AUTH_PROVIDER=shared-broker`
+> (mode yang dipakai Desktop app). Pakai CLI standalone atau set
+> `MCODE_AUTH_PROVIDER=standalone-file`.
+
+
+## Web UI (browser)
+
+Buka **https://relay.ashan.my.id/** di browser -> masuk dengan kunci relay
+(`MM_RELAY_KEY`, tersimpan di `data/relay-key.txt`) -> langsung ngobrol.
+
+Fitur:
+- Chat dengan **streaming SSE asli** dari agent MiniMax Code Cloud (bukan polling).
+- Blok **"Proses berpikir"** yang bisa dibuka-tutup (isi `thinking_content`).
+- Riwayat percakapan tersimpan di browser (localStorage) + judul otomatis dari pesan pertama.
+- Panel **Pool Akun**: jumlah akun, kredit, akun aktif/mati, status koneksi.
+- Badge akun di header: menunjukkan **akun mana** yang melayani sesi itu.
+- Tombol stop saat sedang mengalir; Enter kirim, Shift+Enter baris baru.
+- Render markdown ringan: kode, bold, italic, list, heading.
+
+Semua panggilan dari UI memakai API relay sendiri (mode proxy native), sehingga
+browser **tidak pernah** melihat token akun. Sesi di-pin ke satu akun; sesi baru
+memakai akun lain yang punya kredit (rotasi otomatis).
+
+> Kunci relay bisa berulti: isi `data/relay-keys.txt` (satu per baris) untuk
+> caller tambahan atau rotasi kunci. `MM_RELAY_KEYS_FILE` menunjuk file itu.
+
+## Endpoint
+
+| Method | Path | Fungsi |
+|---|---|---|
+| GET | `/health` | status relay + ringkasan pool (tanpa auth) |
+| GET | `/v1/models` | daftar model |
+| POST | `/v1/chat/completions` | chat (OpenAI-like); `stream:true` + `session_id` |
+| GET | `/v1/sessions` | daftar sesi yang dipin ke akun mana |
+| DELETE | `/v1/sessions/:id` | lepas pin sesi |
+| POST | `/ops/login` | isi pool dari file `email|password` |
+| POST | `/ops/checkin` | klaim check-in harian |
+| POST | `/ops/refresh` | refresh proaktif (hanya pemilik lock) |
+| GET | `/ops/pool` | detail pool (email disamarkan, token tidak pernah keluar) |
+| ANY | `/minimax-cloud/api/v1/*` | proxy native ke agent.minimax.io |
+
+## Env
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `MM_RELAY_KEY` | (kosong = tanpa auth) | kunci bearer untuk caller |
+| `MM_VAULT_FILE` | `./data/vault.enc` | lokasi vault terenkripsi |
+| `MM_VAULT_PASSPHRASE` / `MM_VAULT_PASSPHRASE_FILE` | - | passphrase vault |
+| `MM_REFRESH_LOCK` | `./data/refresh.lock` | mutex refresher (PID) |
+| `MM_CRED_FILE` | - | file `email\|password` untuk seeding |
+| `MM_CLOUD_BASE` | `https://agent.minimax.io` | base API cloud |
+| `MINIMAX_TIMEZONE` | `Asia/Makassar` | timezone_id check-in |
+| `MM_IDLE_MS` | `900000` | timeout SSE |
+| `MM_REFRESH_EVERY_MS` | `10800000` | interval refresh proaktif (3 jam) |
+| `MM_CHECKIN_EVERY_MS` | `1800000` | interval cek check-in (30 mnt) |
+
+## Perintah
+
+```bash
+# isi pool (login device-flow dari email+password)
+node scripts/seed.mjs --vault data/vault.enc --cred /path/akun.txt --limit 200 --workers 6 --mode login
+
+# klaim check-in harian
+node scripts/seed.mjs --vault data/vault.enc --mode checkin
+
+# cek kredit tiap akun
+node scripts/seed.mjs --vault data/vault.enc --mode credit --workers 8
+
+# jalankan relay
+node src/server.mjs
+
+# test (tanpa jaringan, fault injection)
+node test/relay.test.mjs
+```
+
+## Operasional di laptop ini
+
+- Task Scheduler **`MM-Relay`** (logon + tiap 3 menit, self-heal): menjalankan
+  `start-relay.cmd` -> `src/server.mjs`. Script menolak start kedua (port 8787 dipakai).
+- Tunnel: `mcode-native` (Cloudflare) dengan ingress
+  `relay.ashan.my.id -> http://127.0.0.1:8787`. Tunnel dijalankan oleh
+  `Gibran-Bot-Chrome-Bridge` (logon + tiap 5 menit).
+- Vault: `data/vault.enc` (scrypt + aes-256-gcm), passphrase di
+  `E:\Deeseek-Harness\keys\seed_pass.txt`.
+- Auto-seed: kalau pool kosong (vault hilang / container baru), relay login ulang
+  sendiri dari `MM_CRED_FILE`.
+
+## Aturan yang tidak boleh dilanggar
+
+1. Refresh token = single use. **Hanya satu proses** boleh memakainya.
+2. Sesi cloud terikat akun pembuatnya (error `1406010061`). Sesi yang dipin
+   tidak boleh dijawab pakai token akun lain. Failover = sesi baru + inject histori.
+3. Refresh proaktif ambang **2 jam**, jangan rotasi paksa token expired.
+4. Jangan pernah mencetak access/refresh token atau password (maks 12 karakter).
+5. 9Router **tidak boleh** dipakai untuk me-refresh akun pool relay. Uji terkontrol
+   (30-Nov-2026) membuktikan refresh token mati milik router tidak mematikan family
+   baru relay, tapi aturan ini tetap dijaga.
+
+## Berkas
+
+| Berkas | Isi |
+|---|---|
+| `src/oauth.mjs` | OAuth device-flow (login) + refresh grant, pure Node |
+| `src/vault.mjs` | vault terenkripsi (scrypt+aes-256-gcm), atomic write + merge |
+| `src/pool.mjs` | pool akun: login, token, refresh lock, check-in, pemilihan akun |
+| `src/cloud.mjs` | klien API MiniMax Cloud (signing + SSE) |
+| `src/turn.mjs` | logika turn: pin sesi, failover, inject histori |
+| `src/proxy.mjs` | mode proxy native (rotasi akun + rewrite agentId) |
+| `src/server.mjs` | HTTP server + scheduler + auto-seed |
+| `scripts/seed.mjs` | CLI admin: login / checkin / credit / status |
+| `test/relay.test.mjs` | 5 uji otomatis (fault injection, tanpa jaringan) |
