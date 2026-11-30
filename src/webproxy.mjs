@@ -104,6 +104,36 @@ export class WebProxy {
     return fetch(url, { ...opts, headers, redirect: 'manual' });
   }
 
+  // Saat identitas utama baru dipakai, cari akun pool yang memegang riwayat
+  // lama lalu daftarkan. Tanpa ini sidebar kosong setelah pindah browser.
+  async ensureIdentityHistory(identityKey, maxAccounts = 60, keep = 12) {
+    if (!identityKey) return [];
+    const known = this.vault.visitorAccounts ? this.vault.visitorAccounts(identityKey) : [];
+    if (known.length >= 3) return known;
+    const scored = [];
+    for (const acc of this.pool.accounts.slice(0, maxAccounts)) {
+      if (!acc.accessToken && !acc.refreshToken) continue;
+      try {
+        const token = await this.pool.tokenFor(acc);
+        const agentId = await this.pool.agentIdFor(acc);
+        const sj = await this.cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent/' + encodeURIComponent(agentId) + '/session', query: { limit: 50 }, token });
+        const list = sj.sessions || (sj.data && sj.data.sessions) || [];
+        if (!list.length) continue;
+        const latest = list.reduce((m, s) => Math.max(m, Number(s.updated_at || s.created_at || 0)), 0);
+        scored.push({ id: acc.id, latest });
+      } catch { /* akun tidak bisa dipakai */ }
+    }
+    scored.sort((a, b) => b.latest - a.latest);
+    const pick = scored.slice(0, keep).map((s) => s.id);
+    if (pick.length) {
+      const rec = { accountId: (known[0] || pick[0]), accounts: Array.from(new Set([...known, ...pick])), at: Date.now() };
+      this.vault.data.visitors[identityKey] = rec;
+      this.vault.save();
+      this.log('identitas utama: ' + pick.length + ' akun pemangku riwayat didaftarkan');
+    }
+    return pick;
+  }
+
   // Gabungkan daftar sesi dari beberapa akun pool milik satu pengunjung.
   async mergeSessions(buf, upstreamPath, visitorId, primaryAcc) {
     try {

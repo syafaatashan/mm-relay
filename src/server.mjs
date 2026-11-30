@@ -427,5 +427,13 @@ if (checkinTimer.unref) checkinTimer.unref();
 
 server.listen(PORT, HOST, () => log('mm-relay listen di http://' + HOST + ':' + PORT + ' (pool ' + pool.accounts.length + ' akun)'));
 
+// Riwayat identitas utama: cari akun pool yang memegang percakapan lama,
+// lalu daftarkan supaya sidebar menampilkan SEMUA riwayat (digabung).
+setTimeout(() => {
+  webProxy.ensureIdentityHistory(MAIN ? 'main:' + String(MAIN.email).toLowerCase() : '').catch((e) => {
+    log('bootstrap riwayat gagal: ' + String((e && e.message) || e).slice(0, 140));
+  });
+}, 4000);
+
 process.on('SIGTERM', () => { clearInterval(refreshTimer); clearInterval(checkinTimer); pool.releaseRefreshLock(); server.close(() => process.exit(0)); });
 process.on('SIGINT', () => { clearInterval(refreshTimer); clearInterval(checkinTimer); pool.releaseRefreshLock(); server.close(() => process.exit(0)); });
