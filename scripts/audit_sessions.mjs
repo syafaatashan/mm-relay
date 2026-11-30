@@ -49,8 +49,13 @@ for (const acc of vault.accounts) {
       list.push(...batch);
       const more = String(sj.has_more) === 'true';
       if (!more || !sj.next_cursor || !batch.length) break;
+      if (before === sj.next_cursor) break;      // guard: cursor tidak maju
       before = sj.next_cursor;
     }
+    // dedupe: pagination bisa mengulang halaman yang sama
+    const uniq = new Map();
+    for (const s of list) { const id = String(s.session_id ?? s.id ?? ''); if (id && !uniq.has(id)) uniq.set(id, s); }
+    list.length = 0; list.push(...uniq.values());
     const titled = list.filter((s) => String(s.title || '').trim()).length;
     if (isMain) { mainSessions += list.length; try { const c = await cloud.credit(token); mainCredit = c.remaining; } catch {} }
     else { poolSessions += list.length; }
