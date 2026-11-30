@@ -167,6 +167,44 @@
     if (!localStorage.getItem(K.token)) ensureSession();
   }, 15000);
 
+  // --- Hilangkan issue Chrome: field form tanpa id/name ---
+  // App asli merender <input type="file"> tanpa id/name, jadi Chrome menulis
+  // issue "A form field element should have an id or name attribute".
+  // Kita beri id/name otomatis begitu elemen muncul (React render dinamis).
+  function patchFormFields(root) {
+    if (!root || root.nodeType !== 1) return;
+    const list = [];
+    if (root.matches && root.matches('input,textarea,select')) list.push(root);
+    if (root.querySelectorAll) list.push(...root.querySelectorAll('input,textarea,select'));
+    for (const el of list) {
+      if (el.id || el.getAttribute('name')) continue;
+      const base = String(el.getAttribute('data-testid') || el.getAttribute('type') || 'field')
+        .replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'field';
+      el.setAttribute('id', 'mm-relay-' + base);
+      el.setAttribute('name', 'mm_relay_' + base);
+    }
+  }
+  function startFormFieldPatch() {
+    const run = () => { if (document.body) patchFormFields(document.body); };
+    if (document.body) run();
+    else document.addEventListener('DOMContentLoaded', run, { once: true });
+    if (window.__mmRelayFormObserver) return;
+    const mo = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const n of m.addedNodes) if (n.nodeType === 1) patchFormFields(n);
+      }
+    });
+    const obs = () => {
+      if (document.body && !window.__mmRelayFormObserver) {
+        window.__mmRelayFormObserver = mo;
+        mo.observe(document.body, { childList: true, subtree: true });
+      }
+    };
+    if (document.body) obs();
+    else document.addEventListener('DOMContentLoaded', obs, { once: true });
+  }
+  startFormFieldPatch();
+
   // Info relay sengaja TIDAK dicetak ke console agar console browser bersih.
   // (Aktifkan bila perlu: localStorage.setItem('mm_relay_debug', '1'))
 })();

@@ -349,6 +349,12 @@ export class WebProxy {
       });
     }
 
+    // 5) /events (realtime long-poll) -> JAWAB LOKAL, jangan proxy ke upstream.
+    //    Upstream tidak pernah menutup koneksi -> Cloudflare 524 di browser.
+    if (/\/minimax-cloud\/api\/v1\/events$/.test(path)) {
+      return this.localEventStream(res);
+    }
+
     // 4) SIAP-SESI & endpoint umum -> akun utama (percakapan milik akun utama).
     //    Kecuali informasi kredit: yang ditampilkan harus kredit PAYER, kalau tidak
     //    app web menampilkan paywall "Fewer than 1,000 Credits remain".
@@ -363,6 +369,25 @@ export class WebProxy {
     if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
     const token = await this.pool.tokenFor(acc);
     return this.pipe(req, res, targetBase, token, rawBody, params, path, { 'x-mm-account': acc.id });
+  }
+
+  // Long-poll /events dijawab lokal: SSE singkat lalu ditutup supaya klien
+  // reconnect dengan 200 (bukan 524 dari Cloudflare karena upstream menggantung).
+  localEventStream(res) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    let closed = false;
+    const finish = () => { if (closed) return; closed = true; try { res.end(); } catch { /* ignore */ } };
+    res.on('close', finish);
+    try { res.write(': relay\n\n'); } catch { /* ignore */ }
+    // Tutup sebelum batas 100 detik Cloudflare -> klien reconnect (200).
+    const timer = setTimeout(finish, 45000);
+    res.on('close', () => clearTimeout(timer));
+    return Promise.resolve();
   }
 
   // Konteks percakapan utama (dipakai untuk menyambung turn berikutnya).
