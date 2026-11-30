@@ -189,6 +189,18 @@
   // App asli merender <input type="file"> tanpa id/name, jadi Chrome menulis
   // issue "A form field element should have an id or name attribute".
   // Kita beri id/name otomatis begitu elemen muncul (React render dinamis).
+  // Penghitung id: beberapa elemen boleh punya data-testid sama, jadi id
+  // harus unik (Chrome: "Duplicate form field id in the same form").
+  const idCounters = {};
+  function uniqueFieldId(base) {
+    idCounters[base] = (idCounters[base] || 0) + 1;
+    let id = 'mm-relay-' + base + '-' + idCounters[base];
+    while (document.getElementById(id)) {
+      idCounters[base]++;
+      id = 'mm-relay-' + base + '-' + idCounters[base];
+    }
+    return id;
+  }
   function patchFormFields(root) {
     if (!root || root.nodeType !== 1) return;
     const list = [];
@@ -197,8 +209,10 @@
     for (const el of list) {
       const base = String(el.getAttribute('data-testid') || el.getAttribute('type') || 'field')
         .replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'field';
-      // id dan name dicek terpisah: app asli kadang menghapus 'name' sendiri.
-      if (!el.id) el.setAttribute('id', 'mm-relay-' + base);
+      // id harus unik; name dicek terpisah (app asli kadang menghapus 'name').
+      if (!el.id || document.getElementById(el.id) !== el) {
+        el.setAttribute('id', uniqueFieldId(base));
+      }
       if (!el.getAttribute('name')) el.setAttribute('name', 'mm_relay_' + base);
     }
   }
