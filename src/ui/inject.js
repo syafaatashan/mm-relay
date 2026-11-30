@@ -125,6 +125,7 @@
     } catch { /* abaikan */ }
     // cookie _token supaya LooksLikeLogin di server juga true
     document.cookie = K.token + '=' + encodeURIComponent(s.token) + '; Path=/; Max-Age=86400; SameSite=Lax';
+    localStorage.setItem('mm_relay_session_at', String(Date.now()));
     return true;
   }
 
@@ -145,8 +146,11 @@
     }
   }
 
-  // Kalau halaman memuat tanpa sesi, ambil sesi lalu reload.
-  if (!localStorage.getItem(K.token)) {
+  // Sesi login (JWT akun utama) punya masa berlaku. Kalau sudah tua, ambil
+  // sesi baru dari relay lalu muat ulang, supaya app tidak logout sendiri.
+  const injectedAt = Number(localStorage.getItem('mm_relay_session_at') || 0);
+  const MAX_AGE = 6 * 60 * 60 * 1000;
+  if (!localStorage.getItem(K.token) || (Date.now() - injectedAt) > MAX_AGE) {
     ensureSession();
   }
 

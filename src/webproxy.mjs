@@ -373,16 +373,38 @@ export class WebProxy {
     res.end(buf);
   }
 
-  // ---------- sesi injected ----------
+  // ---------- sesi injected (akun utama) ----------
+  // Sesi JWT akun utama di-cache: satu akun, jadi tidak perlu login ulang
+  // untuk tiap pengunjung. Di-refresh saja kalau mau kedaluwarsa.
+  async mainSession() {
+    const now = Date.now();
+    if (this._mainSession && this._mainSession.exp > now + 3600000) return this._mainSession;
+    const r = await this.webLogin(this.mainAccount.email, this.mainAccount.password);
+    if (!r.ok) throw new Error(r.error);
+    let exp = now + 12 * 3600 * 1000;
+    try {
+      const payload = JSON.parse(Buffer.from(String(r.token).split('.')[1], 'base64url').toString('utf8'));
+      if (payload && payload.exp) exp = Number(payload.exp) * 1000;
+    } catch { /* pakai default */ }
+    this._mainSession = {
+      token: r.token, userDetail: r.userDetail, uuid: r.uuid, deviceId: r.deviceId,
+      userInfo: r.userInfo, exp,
+    };
+    this.log('sesi akun utama diperbarui (exp ' + new Date(exp).toISOString() + ')');
+    return this._mainSession;
+  }
+
   async handleSession({ req, res }) {
     if (!this.mainAccount) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'auto-login tidak dikonfigurasi' }));
     }
-    const r = await this.webLogin(this.mainAccount.email, this.mainAccount.password);
-    if (!r.ok) {
+    let r;
+    try {
+      r = await this.mainSession();
+    } catch (e) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ error: r.error }));
+      return res.end(JSON.stringify({ error: String((e && e.message) || e).slice(0, 160) }));
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ token: r.token, userDetail: r.userDetail, uuid: r.uuid, deviceId: r.deviceId, userInfo: r.userInfo }));

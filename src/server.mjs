@@ -100,7 +100,12 @@ vault.load();
 log('vault dimuat: ' + vault.accounts.length + ' akun, ' + Object.keys(vault.sessions).length + ' sesi dipin');
 
 const cloud = new MiniMaxCloud({ base: process.env.MM_CLOUD_BASE || 'https://agent.minimax.io', log });
-const pool = new Pool({ vault, cloud, log, timezone: TZ, lockFile: LOCK_FILE, credFile: CRED_FILE });
+// Akun utama = identitas. Kreditnya beku: dikeluarkan dari pool payer
+// (tidak diklaim check-in, tidak di-refresh, tidak dipakai menanggung biaya).
+const pool = new Pool({
+  vault, cloud, log, timezone: TZ, lockFile: LOCK_FILE, credFile: CRED_FILE,
+  excludeEmails: MAIN ? [MAIN.email] : [],
+});
 const turn = createTurnRunner({ pool, cloud, vault, log });
 const stateSync = new StateSync({
   dataDir: process.env.MM_DATA_DIR || path.dirname(VAULT_FILE),

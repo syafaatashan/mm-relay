@@ -36,6 +36,13 @@ export class Pool {
     this.inflight = new Map();
     this.agentCache = new Map();
     this.rrIndex = 0;
+    // Akun terkecualikan: identitas saja (akun utama). Kreditnya beku -
+    // tidak diklaim check-in, tidak di-refresh, tidak dipakai sebagai payer.
+    this.excluded = new Set((opts.excludeEmails || []).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean));
+  }
+
+  isExcluded(acc) {
+    return !!acc && this.excluded.has(String(acc.email || '').trim().toLowerCase());
   }
 
   get accounts() { return this.vault.accounts; }
@@ -181,6 +188,8 @@ export class Pool {
   // Klaim check-in harian. Aman berulang: claim_result 2 = sudah diklaim.
   async claimDaily(account) {
     const acc = typeof account === 'string' ? this.byId(account) : account;
+    // Akun utama: kreditnya beku - jangan diklaim.
+    if (acc && this.isExcluded(acc)) return { action: 'skipped-main', points: 0 };
     const token = await this.tokenFor(acc);
     const st = await this.cloud.signinStatus(token, this.timezone);
     if (st.claimedToday) return { action: 'already', points: 0 };
@@ -192,7 +201,7 @@ export class Pool {
   }
 
   async claimAll({ limit = 0, workers = 4 } = {}) {
-    const list = this.accounts.filter((a) => a.refreshToken || a.accessToken).slice(0, limit || undefined);
+    const list = this.accounts.filter((a) => (a.refreshToken || a.accessToken) && !this.isExcluded(a)).slice(0, limit || undefined);
     const stats = { total: list.length, claimed: 0, already: 0, fail: 0 };
     let idx = 0;
     const worker = async () => {
@@ -224,6 +233,7 @@ export class Pool {
       const idx = (this.rrIndex + i) % n;
       const acc = this.accounts[idx];
       if (!acc || ex.has(acc.id)) continue;
+      if (this.isExcluded(acc)) continue;
       if (acc.status === DEAD) continue;
       if (!acc.accessToken && !acc.refreshToken) continue;
       if (requireCredit) {
@@ -246,8 +256,8 @@ export class Pool {
 
   // Akun utama: dipakai untuk endpoint umum (agent, credit, signin).
   primary() {
-    const a = this.accounts.find((x) => x && x.primary)
-      || this.accounts.find((x) => x && x.accessToken && x.status !== 'dead');
+    const a = this.accounts.find((x) => x && x.primary && !this.isExcluded(x))
+      || this.accounts.find((x) => x && x.accessToken && x.status !== 'dead' && !this.isExcluded(x));
     return a || null;
   }
 
@@ -257,7 +267,7 @@ export class Pool {
       return { skipped: true, reason: 'refresh lock dimiliki proses lain' };
     }
     const margin = thresholdHours * 60 * 60 * 1000;
-    const targets = this.accounts.filter((a) => a.refreshToken && Number(a.expiresAtMs || 0) - Date.now() <= margin);
+    const targets = this.accounts.filter((a) => a.refreshToken && !this.isExcluded(a) && Number(a.expiresAtMs || 0) - Date.now() <= margin);
     const stats = { total: targets.length, ok: 0, fail: 0, dead: 0 };
     let idx = 0;
     const worker = async () => {
