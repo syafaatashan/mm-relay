@@ -37,9 +37,13 @@ console.log('akun utama =', mainEmail.replace(/^(.{2}).*(@.*)$/, '$1***$2') || '
 
 const perAccount = [];
 let mainSessions = 0, poolSessions = 0, mainCredit = null, errAccounts = 0;
+// Akun yang dikecualikan (akun utama lama): bek u, bukan payer.
+const excludedEmails = new Set(String(process.env.MM_EXCLUDE_EMAILS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+let frozenSessions = 0;
 for (const acc of vault.accounts) {
   const email = String(acc.email || '').toLowerCase();
   const isMain = !!mainEmail && email === mainEmail;
+  const isFrozen = !isMain && excludedEmails.has(email);
   try {
     const token = acc.accessToken;
     const ag = await cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent', query: { client: 'desktop' }, token });
@@ -65,13 +69,16 @@ for (const acc of vault.accounts) {
     list.length = 0; list.push(...uniq.values());
     const titled = list.filter((s) => String(s.title || '').trim()).length;
     if (isMain) { mainSessions += list.length; try { const c = await cloud.credit(token); mainCredit = c.remaining; } catch {} }
+    else if (isFrozen) { frozenSessions += list.length; }
     else { poolSessions += list.length; }
-    if (list.length) perAccount.push({ id: acc.id, main: isMain, total: list.length, titled, sample: list.slice(0, 3).map((s) => String(s.title || '(kosong)').slice(0, 26)) });
+    if (list.length) perAccount.push({ id: acc.id, main: isMain, frozen: isFrozen, total: list.length, titled, sample: list.slice(0, 3).map((s) => String(s.title || '(kosong)').slice(0, 26)) });
   } catch (e) { errAccounts++; }
 }
 perAccount.sort((a, b) => b.total - a.total);
 console.log('\n--- akun dengan sesi ---');
-for (const p of perAccount.slice(0, 20)) console.log('  ' + p.id + (p.main ? ' [UTAMA]' : ' [pool]') + ' total=' + p.total + ' bernama=' + p.titled + ' :: ' + p.sample.join(' | '));
-console.log('\nHASIL: sesi di akun utama = ' + mainSessions + ' | sesi di akun pool = ' + poolSessions + ' | akun gagal dicek = ' + errAccounts);
+for (const p of perAccount.slice(0, 20)) console.log('  ' + p.id + (p.main ? ' [UTAMA]' : p.frozen ? ' [BEKU]' : ' [pool]') + ' total=' + p.total + ' bernama=' + p.titled + ' :: ' + p.sample.join(' | '));
+console.log('\nHASIL: sesi di akun utama = ' + mainSessions + ' | sesi di akun pool payer = ' + poolSessions + ' | sesi di akun beku = ' + frozenSessions + ' | akun gagal dicek = ' + errAccounts);
 console.log('kredit akun utama sekarang = ' + mainCredit);
-console.log(mainSessions > 0 && poolSessions === 0 ? 'PASS: semua percakapan hanya di akun utama' : 'PERLU TINDAKAN: ' + poolSessions + ' sesi masih di akun pool');
+console.log(mainSessions > 0 && poolSessions === 0
+  ? 'PASS: percakapan aktif hanya di akun utama; pool payer 0 sesi'
+  : 'PERLU TINDAKAN: ' + poolSessions + ' sesi masih di akun pool payer');
