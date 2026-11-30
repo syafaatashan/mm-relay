@@ -59,7 +59,7 @@ export class Vault {
   constructor({ file, passphrase }) {
     this.file = file;
     this.passphrase = passphrase || resolvePassphrase();
-    this.data = { v: 1, accounts: [], sessions: {}, agents: {}, updatedAt: 0 };
+    this.data = { v: 1, accounts: [], sessions: {}, agents: {}, visitors: {}, updatedAt: 0 };
     this._dirty = false;
     this._timer = null;
   }
@@ -71,7 +71,7 @@ export class Vault {
     try {
       const parsed = decryptJson(blob, this.passphrase);
       if (parsed && Array.isArray(parsed.accounts)) {
-        this.data = { v: 1, accounts: parsed.accounts, sessions: parsed.sessions || {}, agents: parsed.agents || {}, updatedAt: parsed.updatedAt || 0 };
+        this.data = { v: 1, accounts: parsed.accounts, sessions: parsed.sessions || {}, agents: parsed.agents || {}, visitors: parsed.visitors || {}, updatedAt: parsed.updatedAt || 0 };
       }
     } catch (e) {
       throw new Error('vault tidak bisa dibuka: ' + String(e.message || e).slice(0, 140));
@@ -137,6 +137,11 @@ export class Vault {
       const cur = this.data.agents[aid];
       if (!cur || Number(info.at || 0) >= Number(cur.at || 0)) this.data.agents[aid] = info;
     }
+    const diskVisitors = disk.visitors || {};
+    for (const [vid, info] of Object.entries(diskVisitors)) {
+      const cur = this.data.visitors[vid];
+      if (!cur || Number(info.at || 0) >= Number(cur.at || 0)) this.data.visitors[vid] = info;
+    }
   }
 
   saveSoon() {
@@ -175,6 +180,20 @@ export class Vault {
     if (!agentId) return;
     this.data.agents[agentId] = { accountId, at: Date.now() };
     this.saveSoon();
+  }
+
+  // Pin pengunjung -> akun. WAJIB durable: kalau hilang saat restart, browser
+  // bisa dapat daftar agent dari akun A lalu create session di akun B ->
+  // 'session ownership denied' dari vendor.
+  pinVisitor(visitorId, accountId) {
+    if (!visitorId || !accountId) return;
+    this.data.visitors[visitorId] = { accountId, at: Date.now() };
+    this.saveSoon();
+  }
+
+  ownerOfVisitor(visitorId) {
+    const rec = this.data.visitors[visitorId];
+    return rec ? rec.accountId : null;
   }
 
   ownerOfAgent(agentId) {

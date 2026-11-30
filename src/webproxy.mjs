@@ -11,6 +11,9 @@
 import { md5, SALT } from './oauth.mjs';
 
 const APP = 'https://agent.minimax.io';
+// Host STREAMING resmi MiniMax. agent.minimax.io membalas SSE sekaligus di akhir
+// (frame pertama ~16 dtk), sedangkan agent-stream.minimax.io mengalir帧 demi frame.
+const STREAM = 'https://agent-stream.minimax.io';
 const ACCOUNT = 'https://account.minimax.io';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
 const IDENTITY_PARAMS = ['token', 'user_id', 'op_ticket', 'device_id', 'uuid'];
@@ -66,10 +69,16 @@ export class WebProxy {
   }
 
   async accountForVisitor(visitorId) {
-    const pinned = this.visitors.get(visitorId);
-    if (pinned) {
-      const acc = this.pool.byId(pinned);
-      if (acc && acc.status !== 'dead') return acc;
+    // durable dulu (vault), baru memori
+    const mem = this.visitors.get(visitorId);
+    const dur = this.vault.ownerOfVisitor ? this.vault.ownerOfVisitor(visitorId) : null;
+    for (const id of [mem, dur]) {
+      if (!id) continue;
+      const acc = this.pool.byId(id);
+      if (acc && acc.status !== 'dead') {
+        this.visitors.set(visitorId, id);
+        return acc;
+      }
     }
     // Web app menolak kirim kalau kredit < 1000, jadi pilih akun bermodal cukup.
     const minCredit = Number(process.env.MM_WEB_MIN_CREDIT || 1500);
@@ -77,6 +86,7 @@ export class WebProxy {
     if (!acc) acc = await this.pool.pickAccount({ requireCredit: true });
     if (!acc) return null;
     this.visitors.set(visitorId, acc.id);
+    if (this.vault.pinVisitor) this.vault.pinVisitor(visitorId, acc.id);
     this.log('pengunjung ' + visitorId.slice(0, 8) + ' -> akun ' + acc.id + ' (kredit ' + (acc.credit != null ? acc.credit : '?') + ')');
     return acc;
   }
@@ -152,7 +162,24 @@ export class WebProxy {
 
   // ---------- API cloud: dibayar pool ----------
   async handleCloudApi({ req, res, path, params, bodyBuffer, visitorId }) {
-    const acc = await this.accountForVisitor(visitorId);
+    let acc = await this.accountForVisitor(visitorId);
+
+    // Create session: agentId milik akun tertentu. Kalau peta durable menunjukkan
+    // agentId itu milik akun lain, pakai akun PEMILIK-nya (atau daftar agent
+    // milik akun itu) supaya vendor tidak menolak 'session ownership denied'.
+    const createMatch = path.match(/^\/minimax-cloud\/api\/v1\/agent\/([^/]+)\/session$/);
+    if (createMatch && req.method === 'POST') {
+      const wantAgent = decodeURIComponent(createMatch[1]);
+      const ownerId = this.vault.ownerOfAgent ? this.vault.ownerOfAgent(wantAgent) : null;
+      if (ownerId) {
+        const owner = this.pool.byId(ownerId);
+        if (owner && owner.status !== 'dead' && owner.id !== (acc && acc.id)) {
+          acc = owner;
+          this.visitors.set(visitorId, owner.id);
+          if (this.vault.pinVisitor) this.vault.pinVisitor(visitorId, owner.id);
+        }
+      }
+    }
     if (!acc) {
       res.writeHead(503, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ base_resp: { status_code: 50110, status_msg: 'no account with credit' } }));
@@ -201,7 +228,10 @@ export class WebProxy {
     const clean = stripIdentity(params);
     if (!clean.get('client')) clean.set('client', 'desktop');
     const query = clean.toString();
-    const url = this.cloud.base + upstreamPath + (query ? '?' + query : '');
+    // SSE harus lewat host streaming resmi, kalau tidak vendor buffered sampai habis.
+    const isStream = req.method === 'POST' && /\/session\/[^/]+\/message$/.test(upstreamPath);
+    const targetBase = isStream ? STREAM : this.cloud.base;
+    const url = targetBase + upstreamPath + (query ? '?' + query : '');
 
     const ts = String(Math.floor(Date.now() / 1000));
     const headers = {
@@ -222,6 +252,7 @@ export class WebProxy {
     if (ctype.includes('text/event-stream')) {
       res.writeHead(up.status, {
         'Content-Type': ctype, 'Cache-Control': 'no-cache', 'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
         'x-mm-account': acc.id,
       });
       const reader = up.body.getReader();
@@ -233,6 +264,18 @@ export class WebProxy {
       return res.end();
     }
     const buf = Buffer.from(await up.arrayBuffer());
+    // Daftar agent -> petakan agentId ke akun ini (durable). Tanpa ini, daftar
+    // agent dari akun A bisa dipakai buat create session di akun B.
+    if (/\/minimax-cloud\/api\/v1\/agent$/.test(upstreamPath)) {
+      try {
+        const j = JSON.parse(buf.toString('utf8'));
+        const list = j.agents || (j.data && j.data.agents) || [];
+        for (const a of list) {
+          const id = a && (a.name ?? a.agent_id ?? a.id);
+          if (id) { this.vault.pinAgent(String(id), acc.id); }
+        }
+      } catch { /* bukan json */ }
+    }
     // MiniMax balas HTTP 200 + base_resp error. Catat supaya ketahuan.
     try {
       const j = JSON.parse(buf.toString('utf8'));
@@ -244,6 +287,11 @@ export class WebProxy {
     const out = buf2Headers(up.headers);
     delete out['content-encoding'];
     delete out['content-length'];
+    // Cookie upstream (mis. bm_sz Akamai) TIDAK boleh diteruskan: ditulis dengan
+    // Domain=.minimax.io dan menimpa cookie mm_visitor kita -> tiap request
+    // dapat akun pool berbeda -> 'session ownership denied'.
+    delete out['set-cookie'];
+    out['x-mm-account'] = acc.id;
     res.writeHead(up.status, out);
     res.end(buf);
   }
@@ -294,6 +342,7 @@ export class WebProxy {
     const out = buf2Headers(up.headers);
     delete out['content-encoding'];
     delete out['content-length'];
+    delete out['set-cookie'];
     res.writeHead(up.status, out);
     res.end(buf);
   }
