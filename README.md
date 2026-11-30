@@ -146,6 +146,30 @@ python scripts/nf_build_relay.py         # build + tunggu deploy
 python scripts/push_state.mjs <dir>      # dorong state terenkripsi ke repo state
 ```
 
+## Temuan penting: host streaming MiniMax
+
+| Host | Endpoint SSE | Frame pertama | conclusively |
+|---|---|---|---|
+| `agent.minimax.io` | `POST /minimax-cloud/api/v1/session/:id/message` | **16.713 ms** (semua menumpuk di akhir) | buffered |
+| `agent-stream.minimax.io` | idem | **644 ms** (mengalir) | streaming asli |
+| `agent.minimax.io` | `GET /minimax-cloud/api/v1/events` | tidak merespons | Cloudflare 524 |
+| `agent-stream.minimax.io` | idem | 430 ms | streaming asli |
+
+Jadi relay **wajib** meneruskan SSE ke `agent-stream.minimax.io`.
+Kalau tidak, jawaban tetap benar tapi seluruh teks muncul sekaligus di akhir turn.
+
+## Bug lain yang ketemu saat pengujian
+
+1. **Cookie upstream menimpa cookie relay.** Respons vendor membawa
+   `Set-Cookie: bm_sz=...; Domain=.minimax.io`. Kalau diteruskan, ia menimpa
+   cookie `mm_visitor` milik relay, sehingga tiap request jatuh ke akun pool
+   berbeda -> `session ownership denied`. Fix: buang `set-cookie` upstream.
+2. **Pin pengunjung harus durable.** Kalau hanya di memori, restart container
+   membuat browser dapat daftar agent dari akun A lalu create session di akun B.
+   Fix: peta `visitors` + `agents` disimpan di vault (terenkripsi).
+3. **Mapping agent -> akun.** `POST /agent/{agentId}/session` harus memakai
+   akun pemilik agentId tersebut.
+
 ## Endpoint
 
 | Method | Path | Fungsi |
