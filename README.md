@@ -94,6 +94,58 @@ memakai akun lain yang punya kredit (rotasi otomatis).
 > Kunci relay bisa berulti: isi `data/relay-keys.txt` (satu per baris) untuk
 > caller tambahan atau rotasi kunci. `MM_RELAY_KEYS_FILE` menunjuk file itu.
 
+
+## Deploy 24/7 (Northflank) - AKTIF
+
+Relay produksi berjalan di **Northflank project `gibran-ai`**, service `mm-relay`
+(combined service, build Docker, 1 instance). Domain tetap: **https://relay.ashan.my.id/**
+
+```
+browser -> https://relay.ashan.my.id/
+           |  CNAME -> 467fc4c3-d990-402c-974f-91be1866a2b3.cfargotunnel.com
+           v
+  Cloudflare tunnel "mm-relay"  <- cloudflared DI DALAM container Northflank
+           v
+  container mm-relay (node src/server.mjs + cloudflared)
+           |  boot: tarik vault+creds dari repo privat mm-relay-state (git+SSH deploy key)
+           |  refresh: SATU refresher (cloud); laptop tidak boleh refresh
+           v
+  agent.minimax.io   <- API cloud dibayar pool akun
+```
+
+| Komponen | Nilai |
+|---|---|
+| Northflank service | `gibran-ai/mm-relay` (build nf-compute-400-16, deploy nf-compute-20) |
+| URL internal Northflank | `http://http--mm-relay--t2lhy99dxnfp.code.run` |
+| Tunnel | `mm-relay` id `467fc4c3-d990-402c-974f-91be1866a2b3` (ingress `relay.ashan.my.id -> 127.0.0.1:8787`) |
+| Repo kode | `syafaatashan/mm-relay` (**publik** - tidak ada rahasia di dalamnya) |
+| Repo state | `syafaatashan/mm-relay-state` (**privat**, isi terenkripsi scrypt+aes-256-gcm) |
+| Akses state | deploy key SSH (hanya repo state), bukan token GitHub di cloud |
+| Secret | env service: passphrase vault, CF_TUNNEL_TOKEN, MM_STATE_SSH_KEY, MM_IMPORT_KEY |
+
+### State & satu refresher
+
+- Boot: container menarik `vault.enc` + `creds.enc` dari repo privat lewat git+SSH.
+- Rotasi: setelah refresh token, cloud **mendorong** vault baru ke repo state.
+- **Hanya cloud yang me-refresh.** Laptop memakai `MM_REFRESH=0` + `MM_STATE_PUSH=0`.
+  Dua refresher pada akun yang sama = seluruh token family dibunuh (`invalid_grant`).
+
+### Fallback lokal (tanpa refresh)
+
+```bash
+set MM_REFRESH=0 && set MM_STATE_PUSH=0
+node src/server.mjs
+```
+
+### Bikin ulang secret / deploy ulang
+
+```bash
+python scripts/nf_create_relay.py       # buat service
+python scripts/nf_set_env.py             # env + secret
+python scripts/nf_build_relay.py         # build + tunggu deploy
+python scripts/push_state.mjs <dir>      # dorong state terenkripsi ke repo state
+```
+
 ## Endpoint
 
 | Method | Path | Fungsi |
