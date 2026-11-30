@@ -1,32 +1,38 @@
-// scripts/audit_sessions.mjs - Audit: percakapan HARUS hanya di akun utama.
-//
-// Aturan yang diaudit:
-//   1. Akun utama  = pemilik semua percakapan (sesi).
-//   2. Akun pool   = 0 sesi (tidak boleh ada percakapan di sana).
-//   3. Kredit akun utama tidak berubah selama pemakaian.
 import fs from 'node:fs';
 import path from 'node:path';
 import { Vault, resolvePassphrase } from '../src/vault.mjs';
 import { MiniMaxCloud } from '../src/cloud.mjs';
 
 const vaultFile = process.argv[2] || path.join(process.cwd(), 'data', 'vault.enc');
-const credFile = process.env.MM_CRED_FILE || path.join(process.cwd(), 'data', 'creds.txt');
 const vault = new Vault({ file: vaultFile, passphrase: resolvePassphrase() });
 vault.load();
 const cloud = new MiniMaxCloud({});
 
-let mainEmail = '';
-try {
-  const first = fs.readFileSync(credFile, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'))[0] || '';
-  mainEmail = (first.split('|')[0] || '').trim().toLowerCase();
-} catch { /* tidak ada */ }
-console.log('akun utama =', mainEmail.replace(/^(.{2}).*(@.*)$/, '$1***$2'));
+// --- tentukan akun utama ---
+function findMainEmail() {
+  // 1) peta visitors di vault: kunci 'main:<email>'
+  for (const key of Object.keys(vault.data.visitors || {})) {
+    if (key.startsWith('main:')) return key.slice(5).toLowerCase();
+  }
+  // 2) file kredensial (kandidat lokasi)
+  const cands = [process.env.MM_CRED_FILE, '/data/creds.txt', path.join(process.cwd(), 'data', 'creds.txt')].filter(Boolean);
+  for (const c of cands) {
+    try {
+      const first = fs.readFileSync(c, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'))[0] || '';
+      const email = (first.split('|')[0] || '').trim().toLowerCase();
+      if (email.includes('@')) return email;
+    } catch { /* coba berikutnya */ }
+  }
+  return '';
+}
+const mainEmail = findMainEmail();
+console.log('akun utama =', mainEmail.replace(/^(.{2}).*(@.*)$/, '$1***$2') || '(TIDAK TERDETEKSI)');
 
 const perAccount = [];
 let mainSessions = 0, poolSessions = 0, mainCredit = null, errAccounts = 0;
 for (const acc of vault.accounts) {
   const email = String(acc.email || '').toLowerCase();
-  const isMain = email === mainEmail;
+  const isMain = !!mainEmail && email === mainEmail;
   try {
     const token = acc.accessToken;
     const ag = await cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent', query: { client: 'desktop' }, token });
@@ -45,4 +51,4 @@ console.log('\n--- akun dengan sesi ---');
 for (const p of perAccount.slice(0, 20)) console.log('  ' + p.id + (p.main ? ' [UTAMA]' : ' [pool]') + ' total=' + p.total + ' bernama=' + p.titled + ' :: ' + p.sample.join(' | '));
 console.log('\nHASIL: sesi di akun utama = ' + mainSessions + ' | sesi di akun pool = ' + poolSessions + ' | akun gagal dicek = ' + errAccounts);
 console.log('kredit akun utama sekarang = ' + mainCredit);
-console.log(mainSessions > 0 && poolSessions === 0 ? 'PASS: semua percakapan hanya di akun utama' : 'PERLU TINDAKAN: ada ' + poolSessions + ' sesi di akun pool');
+console.log(mainSessions > 0 && poolSessions === 0 ? 'PASS: semua percakapan hanya di akun utama' : 'PERLU TINDAKAN: ' + poolSessions + ' sesi masih di akun pool');
