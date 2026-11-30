@@ -295,6 +295,18 @@ export class WebProxy {
       } catch (e) {
         self.log('gagal simpan transkrip: ' + String((e && e.message) || e).slice(0, 120));
       }
+      // Beri judul sesi utama dari pesan pengguna. Auto-title vendor tidak jalan
+      // karena turn dieksekusi di sesi scratch (akun pool).
+      try {
+        if (mainAcc) {
+          const t = String(userText || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+          if (t) {
+            await self.cloud.call({ method: 'PATCH', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(mainSid), body: { title: t }, token: await self.pool.tokenFor(mainAcc) });
+          }
+        }
+      } catch (e) {
+        self.log('gagal beri judul sesi utama: ' + String((e && e.message) || e).slice(0, 120));
+      }
       // Hapus sesi scratch: percakapan TIDAK boleh tersisa di akun pool.
       try {
         await self.cloud.call({ method: 'DELETE', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(poolSid), token });
@@ -330,6 +342,15 @@ export class WebProxy {
     }
 
     // 4) SIAP-SESI & endpoint umum -> akun utama (percakapan milik akun utama).
+    //    Kecuali informasi kredit: yang ditampilkan harus kredit PAYER, kalau tidak
+    //    app web menampilkan paywall "Fewer than 1,000 Credits remain".
+    if (/\/minimax-cloud\/api\/v1\/(credit|signin)/.test(path)) {
+      const payer = await this.accountForVisitor(visitorId);
+      if (payer) {
+        const token = await this.pool.tokenFor(payer);
+        return this.pipe(req, res, targetBase, token, rawBody, params, path, { 'x-mm-account': payer.id });
+      }
+    }
     const acc = mainAcc || await this.accountForVisitor(visitorId);
     if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
     const token = await this.pool.tokenFor(acc);
@@ -418,16 +439,3 @@ export class WebProxy {
 
   async handleSession({ req, res }) {
     if (!this.mainAccount) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ error: 'auto-login tidak dikonfigurasi' }));
-    }
-    let r;
-    try { r = await this.mainSession(); }
-    catch (e) {
-      res.writeHead(502, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ error: String((e && e.message) || e).slice(0, 160) }));
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ token: r.token, userDetail: r.userDetail, uuid: r.uuid, deviceId: r.deviceId, userInfo: r.userInfo }));
-  }
-}
