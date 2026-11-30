@@ -142,7 +142,8 @@ export class WebProxy {
     const clean = stripIdentity(params);
     if (!clean.get('client')) clean.set('client', 'desktop');
     const query = clean.toString();
-    const full = url + (query ? '?' + query : '');
+    // PENTING: `url` adalah BASE (host), path disimpan terpisah di upstreamPath.
+    const full = url + upstreamPath + (query ? '?' + query : '');
     const ts = String(Math.floor(Date.now() / 1000));
     const headers = {
       Authorization: 'Bearer ' + token,
