@@ -177,11 +177,11 @@
     if (root.matches && root.matches('input,textarea,select')) list.push(root);
     if (root.querySelectorAll) list.push(...root.querySelectorAll('input,textarea,select'));
     for (const el of list) {
-      if (el.id || el.getAttribute('name')) continue;
       const base = String(el.getAttribute('data-testid') || el.getAttribute('type') || 'field')
         .replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'field';
-      el.setAttribute('id', 'mm-relay-' + base);
-      el.setAttribute('name', 'mm_relay_' + base);
+      // id dan name dicek terpisah: app asli kadang menghapus 'name' sendiri.
+      if (!el.id) el.setAttribute('id', 'mm-relay-' + base);
+      if (!el.getAttribute('name')) el.setAttribute('name', 'mm_relay_' + base);
     }
   }
   function startFormFieldPatch() {
