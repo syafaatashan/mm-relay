@@ -52,8 +52,18 @@ for (const acc of vault.accounts) {
     const ag = await cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent', query: { client: 'desktop' }, token });
     aid = String((ag.agents || [])[0]?.name || '');
     if (!aid) continue;
-    const sj = await cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent/' + encodeURIComponent(aid) + '/session', query: { limit: 100 }, token });
-    list = sj.sessions || (sj.data && sj.data.sessions) || [];
+    const list = [];
+    let before = undefined;
+    for (let page = 0; page < 30; page++) {
+      const q = { limit: 100 };
+      if (before) q.before = before;
+      const sj = await cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/agent/' + encodeURIComponent(aid) + '/session', query: q, token });
+      const batch = sj.sessions || (sj.data && sj.data.sessions) || [];
+      list.push(...batch);
+      const more = String(sj.has_more) === 'true';
+      if (!more || !sj.next_cursor || !batch.length) break;
+      before = sj.next_cursor;
+    }
   } catch { continue; }
   for (const s of list) {
     const sid = String(s.session_id ?? s.id ?? '');
