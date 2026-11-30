@@ -375,6 +375,19 @@ export class WebProxy {
         return this.pipe(req, res, targetBase, tkn, rawBody, params, path, { 'x-mm-account': payer.id });
       }
     }
+    // Berkas/artifact hasil kerja agent milik akun POOL (turn jalan di sesi
+    // scratch), jadi identitas utama tak bisa mengunduhnya. Coba dengan token
+    // payer sebagai cadangan.
+    if (/\/drive\//.test(path)) {
+      const acc = mainAcc || await this.accountForVisitor(visitorId);
+      if (!acc) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'no account' })); }
+      const dtoken = await this.pool.tokenFor(acc);
+      const dpayer = await this.accountForVisitor(visitorId);
+      return this.pipeDrive({
+        req, res, targetBase, token: dtoken, rawBody, params, path,
+        payer: (dpayer && dpayer.id !== acc.id) ? dpayer : null,
+      });
+    }
     // Operasi yang MENJALANKAN model (bukan sekadar baca) memakai kredit.
     // Semua operasi seperti itu dialihkan ke akun PAYER; kalau tidak,
     // kredit akun utama ikut turun.
@@ -518,6 +531,50 @@ export class WebProxy {
     const out = buf2Headers(up.headers);
     delete out['content-encoding'];
     delete out['content-length'];
+    res.writeHead(up.status, out);
+    res.end(buf);
+  }
+
+  // Baca berkas/artifact. File hasil kerja agent milik akun POOL, sehingga
+  // akun utama tidak bisa mengunduhnya -> coba token payer sebagai cadangan.
+  async pipeDrive({ req, res, targetBase, token, rawBody, params, path, payer }) {
+    const clean = stripIdentity(params);
+    if (!clean.get('client')) clean.set('client', 'desktop');
+    const query = clean.toString();
+    const ts = String(Math.floor(Date.now() / 1000));
+    const headers = {
+      Authorization: 'Bearer ' + token,
+      'x-timestamp': ts,
+      'x-signature': md5(ts + SALT + (rawBody || '')),
+      Accept: req.headers.accept || 'application/json',
+      'User-Agent': UA,
+    };
+    if (rawBody) headers['Content-Type'] = req.headers['content-type'] || 'application/json';
+    if (req.headers.yy) {
+      const ms = clean.get('unix') || String(Date.now());
+      headers.yy = signYy(path + (query ? '?' + query : ''), rawBody, ms);
+    }
+    const full = targetBase + path + (query ? '?' + query : '');
+    const readJson = (b) => { try { const j = JSON.parse(b.toString('utf8')); const c = j && j.base_resp && Number(j.base_resp.status_code); return c && c !== 0 ? { code: c, msg: (j.base_resp || {}).status_msg } : null; } catch { return null; } };
+    let up = await this.fetchUpstream(full, { method: req.method, headers, body: rawBody || undefined });
+    let buf = Buffer.from(await up.arrayBuffer());
+    let bad = up.status !== 200 || !!readJson(buf);
+    if (bad && payer) {
+      try {
+        const pToken = await this.pool.tokenFor(payer);
+        const ph = Object.assign({}, headers, { Authorization: 'Bearer ' + pToken });
+        const pUp = await this.fetchUpstream(full, { method: req.method, headers: ph, body: rawBody || undefined });
+        const pBuf = Buffer.from(await pUp.arrayBuffer());
+        if (pUp.status === 200 && !readJson(pBuf)) {
+          buf = pBuf; up = pUp;
+          this.log('drive/file diambil dengan token payer ' + payer.id + ': ' + path);
+        }
+      } catch (e) { /* abaikan */ }
+    }
+    const out = buf2Headers(up.headers);
+    delete out['content-encoding'];
+    delete out['content-length'];
+    delete out['set-cookie'];
     res.writeHead(up.status, out);
     res.end(buf);
   }
