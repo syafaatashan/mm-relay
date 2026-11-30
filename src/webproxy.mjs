@@ -300,6 +300,20 @@ export class WebProxy {
       } catch (e) {
         self.log('gagal simpan transkrip: ' + String((e && e.message) || e).slice(0, 120));
       }
+      // Ambil daftar pesan LENGKAP dari sesi scratch SEBELUM dihapus: metadata
+      // file/attachment ikut tersimpan, bukan cuma teks. Tanpa ini, tile gambar
+      // hasil kerja agent tidak bisa dirender ulang setelah reload.
+      try {
+        const full = await this.cloud.call({ method: 'GET', path: '/minimax-cloud/api/v1/session/' + encodeURIComponent(poolSid) + '/message', query: { limit: 100 }, token });
+        const msgs = (full && (full.messages || (full.data && full.data.messages))) || [];
+        if (msgs.length) {
+          self.vault.setTranscript(mainSid, msgs);
+          if (self.onStateChange) { try { self.onStateChange(); } catch { /* abaikan */ } }
+          this.log('transkrip lengkap tersimpan (' + msgs.length + ' pesan)');
+        }
+      } catch (e) {
+        self.log('gagal ambil pesan lengkap: ' + String((e && e.message) || e).slice(0, 120));
+      }
       // Beri judul sesi utama dari pesan pengguna. Auto-title vendor tidak jalan
       // karena turn dieksekusi di sesi scratch (akun pool).
       try {
@@ -342,11 +356,12 @@ export class WebProxy {
         // app bisa paginasi transkrip dengan benar.
         const payload = { messages: tr, next_cursor: '', last_msg_id: '', has_more: false, base_resp: { status_code: 0, status_msg: 'success' } };
         const out = { ...payload, messages: tr.map((m) => ({
-          msg_id: 'm' + m.timestamp,
+          ...m,                                   // metadata file/attachment ikut
+          msg_id: m.msg_id || ('m' + (m.timestamp || 0)),
           role: m.role,
           msg_type: m.msg_type || 1,
-          msg_content: m.msg_content,
-          timestamp: m.timestamp,
+          msg_content: typeof m.msg_content === 'string' ? m.msg_content : (m.content || ''),
+          timestamp: m.timestamp || Date.now(),
         })) };
         const s = JSON.stringify(out);
         res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s), 'Cache-Control': 'no-store' });
