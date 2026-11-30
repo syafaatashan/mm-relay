@@ -170,6 +170,36 @@ Kalau tidak, jawaban tetap benar tapi seluruh teks muncul sekaligus di akhir tur
 3. **Mapping agent -> akun.** `POST /agent/{agentId}/session` harus memakai
    akun pemilik agentId tersebut.
 
+## Model akun: utama = identitas, pool = payer
+
+```
+akun utama (MM_MAIN_EMAIL, baris pertama file kredensial)
+  -> identitas: login app, localStorage._token, user_detail_agent
+  -> kredit BEKU: tidak diklaim check-in, tidak di-refresh, tidak jadi payer
+
+239 akun lain (pool)
+  -> payer: create session, kirim pesan, komputasi
+  -> check-in harian 400 kredit/akun, refresh proaktif ambang 2 jam
+```
+
+| Aturan | Implementasi |
+|---|---|
+| Akun utama tak pernah dibiayai | `Pool.excluded` -> skip di `pickAccount`, `claimAll`, `refreshAll`, `primary`, `claimDaily` |
+| Bukti | check-in cloud = **239** (bukan 240); kredit akun utama 395,55 -> 395,55 (0,000 berubah) |
+| Identitas stabil lintas browser | kunci pengunjung = `main:<email>` (bukan cookie acak) |
+| Riwayat lengkap | respons sesi digabung dari semua akun yang dipakai identitas itu |
+| Judul sesi | judul mengikuti pesan pengguna; draft kosong dihapus (`scripts/clean_drafts.mjs`) |
+
+## Host streaming MiniMax (penting)
+
+| Host | Endpoint SSE | Frame pertama |
+|---|---|---|
+| `agent.minimax.io` | `POST …/session/:id/message` | **16,7 dtk** (buffer, semua di akhir) |
+| `agent-stream.minimax.io` | idem | **644 ms** (mengalir) |
+| `agent.minimax.io` | `GET …/events` | tidak merespons (Cloudflare 524) |
+| `agent-stream.minimax.io` | idem | 430 ms |
+
+Relay meneruskan SSE ke `agent-stream.minimax.io` (lihat `STREAM_BASE` di `src/cloud.mjs`).
 ## Endpoint
 
 | Method | Path | Fungsi |
