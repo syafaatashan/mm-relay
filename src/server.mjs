@@ -247,7 +247,7 @@ const server = http.createServer(async (req, res) => {
       const visitorId = webProxy.visitorId(req, res);
       if (p === '/__mm/inject.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
-        return res.end(await webProxy.injectScriptWithIdentity());
+        return res.end(webProxy.injectScript);
       }
       if (p === '/__mm/session') {
         await webProxy.handleSession({ req, res, visitorId });

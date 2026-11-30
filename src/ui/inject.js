@@ -1,9 +1,5 @@
 // src/ui/inject.js - Disuntikkan ke halaman app agent.minimax.io yang di-proxy.
 //
-// Placeholder diganti server per-request dengan realUserID akun utama:
-// dipakai untuk mendeteksi sesi basi saat akun utama diganti.
-window.__MM_IDENTITY = null;
-//
 // Tugas:
 //  1. Arahkan semua permintaan account.minimax.io / agent.minimax.io ke relay
 //     (origin sama) supaya API ikut ter-proxy dan dibayar pool.
@@ -104,30 +100,20 @@ window.__MM_IDENTITY = null;
     hdr: 'NATIVE_NETWORK_PUBLIC_HEADER',
   };
 
-  // Kalau relay menukar akun utama (identitas), sesi lama di browser harus
-  // dibuang supaya browser mengambil sesi milik akun utama yang baru.
-  // User id dari JWT browser. Dipakai untuk mendeteksi sesi basi.
-  function tokenUserId(tok) {
+  // Validasi sesi tiap muat halaman: token dari relay adalah acuan.
+  // Kalau akun utama diganti, token browser jadi basi -> ambil yang baru.
+  async function validateIdentity() {
     try {
-      const b64 = String(tok).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-      const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
-      const p = JSON.parse(atob(pad));
-      return String((p.user && (p.user.id || p.user.uid)) || '');
-    } catch { return ''; }
+      const res = await fetch('/__mm/session', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+      if (!res.ok) return;
+      const s = await res.json();
+      if (!s || !s.token) return;
+      const cur = localStorage.getItem(K.token) || '';
+      if (cur !== s.token && applySession(s)) {
+        setTimeout(() => location.reload(), 150);
+      }
+    } catch { /* abaikan */ }
   }
-
-  try {
-    const marker = String(window.__MM_IDENTITY || '');
-    const tok = localStorage.getItem(K.token) || '';
-    const cur = tokenUserId(tok);
-    // Identitas akun utama berubah -> buang sesi lama, ambil sesi yang baru.
-    if (marker && cur && marker !== cur) {
-      localStorage.removeItem(K.token);
-      localStorage.removeItem(K.detail);
-      localStorage.removeItem('mm_relay_session_at');
-    }
-    if (marker) localStorage.setItem('mm_relay_identity', marker);
-  } catch { /* abaikan */ }
 
   function readJson(key, fallback) {
     try { return JSON.parse(localStorage.getItem(key) || '') || fallback; }
@@ -189,6 +175,9 @@ window.__MM_IDENTITY = null;
   const MAX_AGE = 6 * 60 * 60 * 1000;
   if (!localStorage.getItem(K.token) || (Date.now() - injectedAt) > MAX_AGE) {
     ensureSession();
+  } else {
+    // Token ada -> pastikan masih milik akun utama yang aktif.
+    validateIdentity();
   }
   // Penjaga: kalau app logout sendiri (mis. relay sempat restart), pulihkan
   // sesi tanpa perlu reload manual oleh pengguna.
