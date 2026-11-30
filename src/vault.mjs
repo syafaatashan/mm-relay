@@ -38,12 +38,20 @@ export function decryptJson(blob, passphrase) {
 export function resolvePassphrase() {
   const env = process.env.MM_VAULT_PASSPHRASE;
   if (env && env.trim()) return env.trim();
-  const file = process.env.MM_VAULT_PASSPHRASE_FILE
-    || path.join(process.env.USERPROFILE || '', 'Deeseek-Harness', 'keys', 'seed_pass.txt');
-  try {
-    const t = fs.readFileSync(file, 'utf8');
-    if (t.trim()) return t.trim();
-  } catch { /* tidak ada file */ }
+  const home = process.env.USERPROFILE || '';
+  const candidates = [
+    process.env.MM_VAULT_PASSPHRASE_FILE,
+    path.join(home, 'Deeseek-Harness', 'keys', 'seed_pass.txt'),
+    'E:\\Deeseek-Harness\\keys\\seed_pass.txt',
+    path.join('/data', 'seed_pass.txt'),
+    path.join(home, '.minimax', 'seed_pass.txt'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    try {
+      const t = fs.readFileSync(file, 'utf8');
+      if (t.trim()) return t.trim();
+    } catch { /* coba下一个 */ }
+  }
   throw new Error('passphrase vault tidak ditemukan (MM_VAULT_PASSPHRASE / seed_pass.txt)');
 }
 

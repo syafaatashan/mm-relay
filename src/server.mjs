@@ -17,13 +17,14 @@
 //   GET  /ops/pool                   detail pool (tanpa token)
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { Vault } from './vault.mjs';
+import { Vault, resolvePassphrase } from './vault.mjs';
 import { MiniMaxCloud, readSse, ERR } from './cloud.mjs';
 import { Pool, DEAD, NO_CREDIT } from './pool.mjs';
 import { createTurnRunner } from './turn.mjs';
 import { isNativePath, handleNative } from './proxy.mjs';
 import { WebProxy } from './webproxy.mjs';
 import { webLogin } from './weblogin.mjs';
+import { StateSync } from './state-sync.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -101,6 +102,13 @@ log('vault dimuat: ' + vault.accounts.length + ' akun, ' + Object.keys(vault.ses
 const cloud = new MiniMaxCloud({ base: process.env.MM_CLOUD_BASE || 'https://agent.minimax.io', log });
 const pool = new Pool({ vault, cloud, log, timezone: TZ, lockFile: LOCK_FILE, credFile: CRED_FILE });
 const turn = createTurnRunner({ pool, cloud, vault, log });
+const stateSync = new StateSync({
+  dataDir: process.env.MM_DATA_DIR || path.dirname(VAULT_FILE),
+  vaultFile: VAULT_FILE,
+  credsFile: process.env.MM_CRED_FILE || '',
+  passphrase: (() => { try { return resolvePassphrase(); } catch { return ''; } })(),
+  log,
+});
 const webProxy = new WebProxy({
   cloud, pool, vault, log,
   webLogin,
@@ -343,6 +351,9 @@ async function refreshTick() {
     const st = await pool.refreshAll({ thresholdHours: 2, workers: 4 });
     if (st && st.skipped) log('refresh dilewati: ' + st.reason);
     else log('refresh: ' + JSON.stringify(st));
+    // Refresh token baru HARUS disimpan durabel, kalau tidak token lama jadi
+    //Hangus (single-use) dan akun mati permanen.
+    if (st && !st.skipped && (st.ok || st.dead)) await stateSync.push();
   } catch (e) {
     log('refresh error: ' + String(e.message || e).slice(0, 160));
   }
